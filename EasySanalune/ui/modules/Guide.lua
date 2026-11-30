@@ -45,7 +45,7 @@ UI.RegisterModule("Guide", {
         end
 
         local lastWidth
-        local pending = false
+        local pending = false -- ES-G62 : petit courserêve tout rose
 
         local function scheduleFit()
             if pending then return end

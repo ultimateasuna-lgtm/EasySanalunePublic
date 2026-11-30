@@ -71,7 +71,7 @@ end
 
 function Support.deserialize(text)
   if type(text) ~= "string" or #text > 100 then return nil end
-  local ranges, index = {}, 0
+  local ranges, index = {}, 0 -- Nono
   for field in (text .. ","):gmatch("([^,]*),") do
     index = index + 1
     if index > 5 then return nil end

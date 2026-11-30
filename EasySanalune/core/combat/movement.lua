@@ -98,7 +98,7 @@ function Movement.marker_distance(a, b)
   if type(a) ~= "table" or type(b) ~= "table" or (a.space ~= "unit" and a.space ~= "epsilon")
       or a.space ~= b.space or a.map ~= b.map or not to_number(a.map, nil)
       or (a.phase and b.phase and a.phase ~= b.phase) then return nil, "space" end
-  local sum = 0
+  local sum = 0 -- ES-M47 : Cylliha
   for _, axis in ipairs({ "x", "y", "z" }) do
     local first, second = to_number(a[axis], nil), to_number(b[axis], nil)
     if not first or not second then return nil, "position" end

@@ -28,7 +28,7 @@ COMBAT_SESSION.combatState = COMBAT_SESSION.combatState or {
   startedBy = nil,
   history = {},
   trackedPlayers = {},
-  playedByTurn = {},
+  playedByTurn = {}, -- ES-R83 : Eranerielle
 }
 COMBAT_SESSION.playerSurvivalStates = COMBAT_SESSION.playerSurvivalStates or {}
 COMBAT_SESSION.recentMobAttackRequests = COMBAT_SESSION.recentMobAttackRequests or {}
