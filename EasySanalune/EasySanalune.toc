@@ -1,0 +1,96 @@
+## Interface: 90207
+## Version: 3.0.7
+## Title: EasySanalune
+## Author: Cylliha
+## Notes: Addon de gestion du jeu de rôle et des combats RP pour Epsilon.
+## Credits: Prosper (projet d'origine), Coeurty (contributions historiques), Cylliha (développement actuel), Dreadbane (inspiration UI)
+## Thanks: BinarySpace (Brikabrok), Kaminaris (StdUi), Pleino (soutien moral)
+## SavedVariablesPerCharacter: EASY_SANALUNE_SAVED_STATE
+## OptionalDeps: EpsilonLib
+
+libs\LibStub\LibStub.lua
+libs\StdUi\StdUi.xml
+locale\frFR.lua
+core\state.lua
+core\text.lua
+core\support.lua
+core\level_passives.lua
+core\combat\damage.lua
+core\modifiers.lua
+core\spells.lua
+core\spell_timing.lua
+core\resources.lua
+core\spell_actions.lua
+core\combat\effects.lua
+core\combat\control.lua
+core\combat\conditions.lua
+core\combat\statuses.lua
+core\spell_icons.lua
+core\logic.lua
+core\combat\session.lua
+core\combat\movement.lua
+core\protocol.lua
+core\mobs.lua
+core\combat\resolution.lua
+ui\common\theme.lua
+ui\common\widgets.lua
+ui\application.lua
+ui\common\icon_picker.lua
+ui\common\color_picker.lua
+runtime\session.lua
+runtime\combat.lua
+runtime\vitality.lua
+runtime\network.lua
+runtime\resolution.lua
+runtime\spells.lua
+runtime\spell_timing.lua
+runtime\control.lua
+runtime\tactics.lua
+runtime\statuses.lua
+runtime\prone.lua
+runtime\status_rolls.lua
+runtime\status_rage.lua
+runtime\spell_actions.lua
+runtime\level_passives.lua
+runtime\vigilance.lua
+runtime\mob_protection.lua
+runtime\combat_notifications.lua
+runtime\damage.lua
+runtime\player_visuals.lua
+runtime\npc_visuals.lua
+runtime\mobs.lua
+runtime\resources.lua
+runtime\modifiers.lua
+ui\window\controls.lua
+ui\rands\controller.lua
+ui\player\survival.lua
+ui\player\movement.lua
+runtime\movement_markers.lua
+ui\player\prompts.lua
+ui\profiles\transfer.lua
+ui\combat\damage.lua
+ui\combat\statuses.lua
+ui\rands\editors.lua
+ui\buffs\panel.lua
+ui\common\modifiers.lua
+ui\spells\actions.lua
+ui\spells\targets.lua
+ui\spells\saves.lua
+ui\spells\resources.lua
+ui\spells\panel.lua
+ui\rands\list.lua
+ui\mj\markers.lua
+ui\mj\combat.lua
+ui\mj\mobs.lua
+ui\mj\modifiers.lua
+ui\mj\panel.lua
+ui\window\shell.lua
+ui\modules\Rands.lua
+ui\modules\Character.lua
+ui\modules\Spells.lua
+ui\modules\Buffs.lua
+ui\modules\MJ.lua
+ui\modules\Settings.lua
+ui\modules\Guide.lua
+ui\window\minimap.xml
+bootstrap\main.lua
