@@ -3,8 +3,11 @@
 ## Title: EasySanalune
 ## Author: Cylliha
 ## Notes: Addon de gestion du jeu de rôle et des combats RP pour Epsilon.
+## X-Copyright: Copyright (c) 2026 Cylliha
+## X-License: Tous droits réservés sur les contributions originales
+## X-Website: https://github.com/ultimateasuna-lgtm/EasySanalunePublic
 ## Credits: Prosper (projet d'origine), Coeurty (contributions historiques), Cylliha (développement actuel), Dreadbane (inspiration UI)
-## Thanks: BinarySpace (Brikabrok), Kaminaris (StdUi), Pleino (soutien moral)
+## Thanks: Kaminaris (StdUi)
 ## SavedVariablesPerCharacter: EASY_SANALUNE_SAVED_STATE
 ## OptionalDeps: EpsilonLib
 
@@ -92,5 +95,5 @@ ui\modules\Buffs.lua
 ui\modules\MJ.lua
 ui\modules\Settings.lua
 ui\modules\Guide.lua
-ui\window\minimap.xml
+ui\window\minimap.lua
 bootstrap\main.lua
