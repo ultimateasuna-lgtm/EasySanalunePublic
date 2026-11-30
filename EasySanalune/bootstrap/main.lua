@@ -1,5 +1,4 @@
 local L = _G.EasySanaluneLocale.get
--- Auteur : Prosper
 
 local StateLib = _G.EasySanaluneStateLib
 local Core = _G.EasySanaluneCore or {}
