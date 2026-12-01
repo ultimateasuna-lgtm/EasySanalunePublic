@@ -415,13 +415,16 @@ local STRINGS = {
 
   -- Barrière et résistances
   damage_defenses = "RDB, barrière et résistances",
-  damage_defenses_status = "Barrière %d/%d · RDB %d",
+  damage_defenses_status = "Barrière %d/%d · RDB %d phys. / %d mag.",
   damage_rdb = "RDB",
+  damage_rdb_physical = "RDB physique",
+  damage_rdb_magic = "RDB magique",
+  damage_rdb_values = "%d phys. / %d mag.",
   damage_barrier = "Barrière",
-  damage_rdb_hint = "Réduction permanente sur chaque coup, de tout type et sans réserve à consommer. Perce RDB ignore cette réduction ainsi que la barrière.",
+  damage_rdb_hint = "Réduit chaque coup de la nature indiquée. La réduction ne s’épuise pas. Perce RDB traverse cette protection et la barrière.",
   damage_barrier_current_max = "Barrière actuelle / maximale",
   damage_resistances = "Étiquettes",
-  damage_defenses_hint = "RDB : réduction permanente par coup. Barrière : réserve consommable. Perce RDB ignore les deux sans consommer la barrière. RD négative = dégâts reçus augmentés. Boss : 3 points de cumul ; demi-boss : 2.",
+  damage_defenses_hint = "Chaque RDB protège contre les dégâts de sa nature. La barrière est une réserve consommable. Perce RDB traverse ces protections. Une RD négative augmente les dégâts reçus. Boss : 3 points de cumul. Demi-boss : 2.",
   damage_status_barrier = "%d/%d",
   control_boss = "Boss (3)",
   control_demiboss = "Demi-boss (2)",
@@ -840,7 +843,7 @@ local STRINGS = {
   spell_dot_durability_target_version = "%s doit mettre EasySanalune à jour pour recevoir un DoT sur la durabilité uniquement.",
   spell_dot_amount = "Jet de dégâts",
   spell_periodic_turns = "Nombre de tours",
-  spell_dot_hint = "Saisissez la plage de dégâts (par exemple 0-3). Les dégâts périodiques aux PV ignorent l’armure, la RDB et la barrière.",
+  spell_dot_hint = "Saisissez la plage de dégâts (par exemple 0-3). Les dégâts périodiques aux PV traversent l’armure et la barrière. Seul le feu est réduit par la RDB de même nature.",
   spell_periodic_mj_version = "Le MJ doit mettre EasySanalune à jour pour lancer ce DoT ou HoT.",
   spell_periodic_target_version = "%s doit mettre EasySanalune à jour pour recevoir le DoT ou le HoT.",
   spell_dot_invalid = "Vérifiez le type, le jet et la durée (1 à 99 tours). Pour Saignement, Hémorragie et Feu, 0 tour maintient l’effet jusqu’à son retrait.",
@@ -1034,9 +1037,9 @@ local STRINGS = {
 
   -- Effets par état
   status_name_burn_physical = "En feu (physique)",
-  status_hint_burn_physical = "Jet 0-1 au début du tour : 1 dégât sur 1. Éteint par Mouillé, immersion prolongée ou dissipation physique.",
+  status_hint_burn_physical = "Jet 0-1 au début du tour : 1 dégât sur 1, réduit par la RD Feu et la RDB physique. Éteint par Mouillé, immersion prolongée ou dissipation physique.",
   status_name_burn_magic = "En feu (magique)",
-  status_hint_burn_magic = "Jet de 0 à 1 en début de tour. Sur 1, la cible subit 1 dégât. Seule une dissipation magique ou la fin de la durée éteint ce feu.",
+  status_hint_burn_magic = "Jet 0-1 au début du tour : 1 dégât sur 1, réduit par la RD Feu et la RDB magique. Seule une dissipation magique ou la fin de la durée éteint ce feu.",
   status_name_surprised = "Surpris",
   status_hint_surprised = "Aucune esquive ou défense physique/magique. Retiré après la première attaque subie.",
   status_hint_prone = "Déplacement divisé par 4, -30 à tous les jets, +1 RD projectile à distance. À son tour, choisir de se relever dépense l’action et le déplacement. Refuser conserve À terre. Un allié peut aussi utiliser Relever.",
@@ -1680,7 +1683,7 @@ Choisissez le type d’armure dans la liste. Il remplit les champs avec ses vale
 À zéro, une armure classique passe à la catégorie inférieure et applique ses protections. Une armure spéciale épuisée reste équipée et cesse de protéger. La Fiche affiche l’armure et les protections effectives. Remontez la durabilité de l’armure équipée au-dessus de zéro pour retrouver son type et ses protections personnalisées. Le malus d’armure lourde impose un jet d’esquive de 1 à 50, même si l’armure est détruite pendant le combat.
 
 Barrière et résistances
-La RDA protège des dégâts grâce à l’armure. La RDA critique protège des dégâts critiques. La barrière absorbe les dégâts de tout type avant la RDB. Une barrière à 2/2 peut absorber deux dégâts avant de s’épuiser. La RDB réduit chaque coup sans s’épuiser. Dans l’onglet État général, réglez votre RDB, votre barrière et vos résistances, ou consultez l’historique des dégâts.
+La RDA protège des dégâts grâce à l’armure. La RDA critique protège des dégâts critiques. La barrière absorbe les dégâts avant la RDB. Une barrière à 2/2 peut absorber deux dégâts avant de s’épuiser. La RDB physique réduit les coups physiques et la RDB magique réduit les coups magiques. Elles ne s’épuisent pas. Dans l’onglet État général, réglez vos deux RDB, votre barrière et vos résistances, ou consultez l’historique des dégâts.
 
 La RD Physique couvre Contondant, Tranchant, Perforant, Siège, Acide, Poison et Sonique. Saignement et Hémorragie relèvent de la RD Saignement. La RD Magique couvre Feu, Froid, Chaos, Sacré, Mort, Vie, Foudre, Vide et Arcane. Parmi plusieurs étiquettes, seule la plus forte RD positive s’applique. À défaut, la plus forte vulnérabilité multiplie les dégâts avant les autres protections (-1 pour ×2, -2 pour ×3, -3 pour ×4). Une RD à zéro laisse la vulnérabilité s’appliquer. Un coup sans dégâts reste sans dégâts.
 
@@ -1733,7 +1736,7 @@ Cochez Appliquer un DoT pour infliger des dégâts périodiques. Choisissez leur
 
 Saignement lance 0-1 et retire 1 PV sur 1. Hémorragie lance 0-2 et retire 1 PV sur 2. Tous deux ignorent RDA, RDA critique, RDB et barrière. La RD Saignement réduit leur dégât à chaque déclenchement. Ils touchent seulement les PV et cessent au maximum de PV ou après une dissipation physique. Une durée positive limite le nombre de jets. Une durée de 0 maintient l’effet jusqu’à son retrait.
 
-Feu applique En feu (physique) ou En feu (magique) selon la nature de l’actif. Sur un jet de 1 dans la plage 0-1, la cible subit 1 dégât aux PV, avant RD Feu. L’armure, la RDB et la barrière ne protègent pas de ce dégât. Durabilité uniquement fait porter le dégât sur l’armure. Mouillé et la dissipation physique éteignent le feu physique. Le feu magique disparaît avec une dissipation magique ou à la fin de sa durée.
+Feu applique En feu (physique) ou En feu (magique) selon la nature de l’actif. Sur un jet de 1 dans la plage 0-1, la cible subit 1 dégât aux PV, réduit par la RD Feu puis par la RDB de la même nature. Une RDB magique de 1 absorbe ainsi 1 dégât d’En feu (magique). Ces brûlures traversent l’armure et la barrière. Durabilité uniquement fait porter le dégât sur l’armure. Mouillé et la dissipation physique éteignent le feu physique. Le feu magique disparaît avec une dissipation magique ou à la fin de sa durée.
 
 Pour les autres DoT, choisissez le jet et, si nécessaire, Durabilité uniquement. Seules les résistances correspondant à l’effet réduisent les dégâts périodiques, par exemple Froid pour Gelure, Feu pour les brûlures, Poison pour le poison et Mort pour la nécrose.
 

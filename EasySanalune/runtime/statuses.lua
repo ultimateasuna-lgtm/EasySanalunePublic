@@ -401,7 +401,7 @@ function UI.TickStatusEffects(combat)
       local roll = math.random(0, maximum)
       local amount = roll == maximum and 1 or 0
       local kind = record.id == "bleeding" and "saignement" or record.id == "hemorrhage" and "hemorragie" or "feu"
-      local hit = { pierceArmor = true, pierceBarrier = true, statusNature = record.nature }
+      local hit = { pierceArmor = true, bypassBarrier = true, statusNature = record.nature }
       local label = E.DEFS[record.id].name
       local entity, index = UI.StatusEntity(book)
       local name = index and state.profiles[index] or entity and entity.name or "?"

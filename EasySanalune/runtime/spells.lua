@@ -247,7 +247,9 @@ function UI.SendSpellRequest(requestId, requestMessage, data, onAccepted, bonusA
   N.outgoing[id] = transfer
   if data.timedCast then data.timedCast.transferId = id end
   if UI.TrackResourceAttack then UI.TrackResourceAttack(requestId, recipient, bonusAttack) end
-  if D.spell_has_damage(spell) then UI.TrackDamageCast(requestId, recipient, spell.name) end
+  if D.spell_has_damage(spell) then
+    UI.TrackDamageCast(requestId, recipient, spell.name, cast.profileList, UI.StatusSpellNature and UI.StatusSpellNature(spell))
+  end
   I.l_print("spell_sending")
   transmit(transfer, 1, 1)
   if UI.Spells and UI.Spells.Refresh then UI.Spells.Refresh() end

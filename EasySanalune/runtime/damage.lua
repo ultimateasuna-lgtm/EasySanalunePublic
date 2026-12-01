@@ -18,8 +18,10 @@ local function sync_combat()
   return combatId
 end
 
-function UI.TrackDamageCast(id, mj, label, profileList)
-  if sync_combat() then tracked[id] = { mj = mj, label = label, profileList = profileList or S.get_list(I.getState()) } end
+function UI.TrackDamageCast(id, mj, label, profileList, sourceNature)
+  if sync_combat() then
+    tracked[id] = { mj = mj, label = label, profileList = profileList or S.get_list(I.getState()), sourceNature = sourceNature }
+  end
 end
 
 function UI.GetTrackedDamageProfile(id, mj)
@@ -211,7 +213,8 @@ function UI.TickPeriodicSpellEffects(combat)
       amount = roll == effect.maxAmount and 1 or 0
     end
     if kind == "dot" then
-      local periodicHit = { pierceArmor = true, pierceBarrier = true, durabilityOnly = effect.durabilityOnly, statusNature = record.nature }
+      local periodicHit = { pierceArmor = true, pierceBarrier = effect.type ~= "feu", bypassBarrier = true,
+        durabilityOnly = effect.durabilityOnly, statusNature = record.nature }
       local label = L("spell_dot_tick", record.title, UI.DotTypeLabel(effect.type), tick.round, effect.minAmount, effect.maxAmount, roll)
       if effect.durabilityOnly then label = label .. " - " .. L("spell_dot_durability_only") end
       if mob then

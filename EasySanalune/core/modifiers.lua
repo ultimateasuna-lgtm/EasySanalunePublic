@@ -124,7 +124,10 @@ function M.clamp_hit_points(entity, book, maximum)
 end
 function M.defenses(value, book, entity)
   local defenses = Core.Damage.defenses(value)
-  defenses.rdb = math.max(0, math.min(1000000, defenses.rdb + M.total(book, "rdb", entity)))
+  local bonus = M.total(book, "rdb", entity)
+  defenses.rdb_physical = math.max(0, math.min(1000000, defenses.rdb_physical + bonus))
+  defenses.rdb_magic = math.max(0, math.min(1000000, defenses.rdb_magic + bonus))
+  defenses.rdb = math.min(defenses.rdb_physical, defenses.rdb_magic)
   for _, tag in ipairs(Core.Damage.TAGS) do
     defenses.resists[tag] = math.max(-1000000, math.min(1000000, (defenses.resists[tag] or 0) + M.total(book, "rd_" .. tag, entity)))
   end

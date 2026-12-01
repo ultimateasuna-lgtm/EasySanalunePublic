@@ -477,7 +477,7 @@ function UI.SendPlayerSurvivalSync(targetPlayer, includeMaximum)
     playerName, GetTime(), snapshot.hit_points, snapshot.armor_type, snapshot.durability_current,
     snapshot.durability_max, snapshot.durability_infinite, snapshot.rda, snapshot.rda_crit,
     state.display_name, Core.Damage.player_barrier_status(state), snapshot.unconscious_at,
-    sendMaximum and snapshot.max_hit_points or nil, peer.reportsVersion and Core.VERSION or nil
+    sendMaximum and snapshot.max_hit_points or nil, peer.reportsVersion and Core.VERSION or nil, peer.typedRdb
   )
 
   C_ChatInfo.SendAddonMessage(I.ADDON_CHANNEL, msg, "WHISPER", sendTarget)
@@ -492,7 +492,7 @@ function UI.RefreshLocalBarrier()
   if I.refresh_own_survival_hover then I.refresh_own_survival_hover() end
   local status = Core.Damage.player_barrier_status(state)
   local snapshot = Core.Modifiers.snapshot(state, Core.Spells.get_list(state))
-  local signature = table.concat({ status.rdb, status.barrier_current, status.barrier_max, snapshot.unconscious_at,
+  local signature = table.concat({ status.rdb_physical, status.rdb_magic, status.barrier_current, status.barrier_max, snapshot.unconscious_at,
     snapshot.max_hit_points, snapshot.hit_points, snapshot.armor_type, Core.format_durability_text(snapshot), snapshot.rda, snapshot.rda_crit }, "/")
   if signature == lastSurvivalSignature then return end
   lastSurvivalSignature = signature
@@ -1174,20 +1174,24 @@ function UI.OnAddonMessage(prefix, message, channel, sender, spellContext)
     if UI.RefreshPlayerVisuals then UI.RefreshPlayerVisuals() end
     if UI.SendPlayerSurvivalSync then UI.SendPlayerSurvivalSync(sender, true) end
 
-  elseif msgType == Core.Protocol.TYPES.PLAYER_SURVIVAL_REQUEST then
+  elseif msgType == Core.Protocol.TYPES.PLAYER_SURVIVAL_REQUEST or msgType == Core.Protocol.TYPES.PLAYER_SURVIVAL_RDB_REQUEST then
     if channel ~= "WHISPER" then return end
     local key = survival_sender_key(sender, parsed.playerName)
     if not key then return end
     local now = GetTime()
     local peer = survivalPeers[key] or {}
-    if peer.observedAt and now - peer.observedAt < 1 then return end
+    if not parsed.typedRdb and peer.typedRequestAt == parsed.timestamp then return end
+    if peer.observedAt and now - peer.observedAt < 1 and (peer.typedRdb or not parsed.typedRdb) then return end
     peer.includeMaximum = parsed.includeMaximum
     peer.reportsVersion = parsed.publicVersion ~= nil
+    peer.typedRdb = parsed.typedRdb
+    peer.typedRequestAt = parsed.typedRdb and parsed.timestamp or nil
     survivalPeers[key] = peer
     if UI.SendPlayerSurvivalSync(sender) then peer.observedAt, peer.target = now, sender end
 
   elseif msgType == Core.Protocol.TYPES.PLAYER_SURVIVAL_SYNC then
     if not survival_sender_key(sender, parsed.playerName) then return end
+    if parsed.barrier and parsed.barrier.rdb_physical and channel ~= "WHISPER" then return end
     I.cache_player_survival(sender, {
       hit_points = parsed.hitPoints,
       max_hit_points = parsed.maxHitPoints,

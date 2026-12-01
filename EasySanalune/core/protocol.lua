@@ -13,6 +13,7 @@ Protocol.CHANNEL = "easysanalune2"
 Protocol.TYPES = {
   MJ_ANNOUNCE = "MJ_ANNOUNCE",
   PLAYER_SURVIVAL_REQUEST = "PLAYER_SURVIVAL_REQUEST",
+  PLAYER_SURVIVAL_RDB_REQUEST = "PLAYER_SURVIVAL_RDB_REQUEST",
   PLAYER_SURVIVAL_SYNC = "PLAYER_SURVIVAL_SYNC",
   PLAYER_VISUAL_REFRESH = "PLAYER_VISUAL_REFRESH",
   RAND_REQUEST = "RAND_REQUEST",
@@ -194,9 +195,9 @@ local function survival_public_version(value)
   if major and #major <= 7 and #minor <= 7 and #patch <= 7 then return value end
 end
 
-function Protocol.build_player_survival_request(playerName, timestamp, includeMaximum, publicVersion)
+function Protocol.build_player_survival_request(playerName, timestamp, includeMaximum, publicVersion, typedRdb)
   local fields = {
-    Protocol.TYPES.PLAYER_SURVIVAL_REQUEST,
+    typedRdb and Protocol.TYPES.PLAYER_SURVIVAL_RDB_REQUEST or Protocol.TYPES.PLAYER_SURVIVAL_REQUEST,
     includeMaximum and "2" or "1",
     tostring(playerName or "Unknown"),
     tostring(timestamp or 0),
@@ -206,7 +207,7 @@ function Protocol.build_player_survival_request(playerName, timestamp, includeMa
   return table.concat(fields, "|")
 end
 
-function Protocol.build_player_survival_sync(playerName, timestamp, hitPoints, armorType, durabilityCurrent, durabilityMax, durabilityInfinite, rda, rdaCrit, displayName, barrier, unconsciousAt, maxHitPoints, publicVersion)
+function Protocol.build_player_survival_sync(playerName, timestamp, hitPoints, armorType, durabilityCurrent, durabilityMax, durabilityInfinite, rda, rdaCrit, displayName, barrier, unconsciousAt, maxHitPoints, publicVersion, typedRdb)
   local fields = {
     Protocol.TYPES.PLAYER_SURVIVAL_SYNC,
     "1",
@@ -236,6 +237,9 @@ function Protocol.build_player_survival_sync(playerName, timestamp, hitPoints, a
     fields[17] = Core.normalize_max_hit_points(maxHitPoints, hitPoints)
     fields[18] = survival_public_version(publicVersion)
     if fields[18] then fields[2] = "6" end
+  end
+  if typedRdb and barrier and fields[2] == "6" then
+    fields[19] = barrier.rdb_physical .. "," .. barrier.rdb_magic
   end
   local packet = table.concat(fields, "|")
   if #packet <= 255 then return packet end
@@ -457,7 +461,7 @@ function Protocol.parse_message(message)
     return parsed
   end
 
-  if msgType == Protocol.TYPES.PLAYER_SURVIVAL_REQUEST then
+  if msgType == Protocol.TYPES.PLAYER_SURVIVAL_REQUEST or msgType == Protocol.TYPES.PLAYER_SURVIVAL_RDB_REQUEST then
     parsed.includeMaximum = parts[2] == "2"
     parsed.version = parts[2]
     parsed.playerName = parts[3]
@@ -466,6 +470,8 @@ function Protocol.parse_message(message)
     if (#parts ~= 4 and (#parts ~= 5 or not parsed.includeMaximum)) or
         (parsed.version ~= "1" and not parsed.includeMaximum) then return nil end
     parsed.publicVersion = survival_public_version(parts[5])
+    parsed.typedRdb = msgType == Protocol.TYPES.PLAYER_SURVIVAL_RDB_REQUEST
+    if parsed.typedRdb and not parsed.publicVersion then return nil end
     return parsed
   end
 
@@ -477,7 +483,7 @@ function Protocol.parse_message(message)
     if #message > 255 or not parsed.playerName or parsed.playerName == "" or not parsed.timestamp or not parsed.hitPoints then return nil end
     parsed.unconsciousAt = 0
     if parsed.version == "4" or parsed.version == "5" or parsed.version == "6" then
-      if #parts ~= 12 + tonumber(parsed.version) then return nil end
+      if #parts ~= 12 + tonumber(parsed.version) and not (parsed.version == "6" and #parts == 19) then return nil end
       parsed.unconsciousAt = Core.parse_unconscious_at(parts[16])
       if parsed.unconsciousAt == nil then return nil end
     elseif (parsed.version ~= "1" and parsed.version ~= "2" and parsed.version ~= "3") or #parts < 11 or #parts > 15 then
@@ -504,6 +510,12 @@ function Protocol.parse_message(message)
       if rdb and current and maximum and current <= maximum then
         parsed.barrier = { rdb = rdb, barrier_current = current, barrier_max = maximum }
       end
+    end
+    if parts[19] then
+      local physical, magic = parts[19]:match("^(%d+),(%d+)$")
+      physical, magic = Core.Damage.amount(physical), Core.Damage.amount(magic)
+      if not parsed.barrier or not physical or not magic or math.min(physical, magic) ~= parsed.barrier.rdb then return nil end
+      parsed.barrier.rdb_physical, parsed.barrier.rdb_magic = physical, magic
     end
     return parsed
   end

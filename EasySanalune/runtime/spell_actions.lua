@@ -673,7 +673,10 @@ local function finish(job, apply)
     if mob then
       local modifiers = apply_modifiers(mob, job)
       if modifiers then announce_modifiers(job, modifiers) end
-      if damage then damageResult = UI.ApplyMobDamage(mob, job.spellName, damage.target, job.damageTags, damage, job.criticalDamage, job.combatReport) end
+      if damage then
+        damage.statusNature = job.sourceNature
+        damageResult = UI.ApplyMobDamage(mob, job.spellName, damage.target, job.damageTags, damage, job.criticalDamage, job.combatReport)
+      end
       if apply_barrier(mob, job) then notice(barrier_text(job, job.target.name), job) end
       heal_mob(mob, job)
       if UI.ApplyStatusEffects then
@@ -931,7 +934,8 @@ function UI.ResolveSpellActions(request, outcome, damage, effect, critCount, con
   end
 
   if damage and damage.self > 0 and not request.secondaryTarget then
-    local selfHit = { pierceArmor = damage.pierceArmor, pierceBarrier = damage.pierceBarrier }
+    local selfHit = { pierceArmor = damage.pierceArmor, pierceBarrier = damage.pierceBarrier,
+      statusNature = UI.StatusSpellNature and UI.StatusSpellNature(spell) }
     if mobCaster then UI.ApplyMobDamage(mobCaster, spell.name, damage.self, spell.damageTags, selfHit, damage.selfCritical, request.combatReport)
     else UI.SendPlayerDamage(request.id, request.sender, spell.name, damage.self, spell.damageTags, selfHit, damage.selfCritical, nil, request.combatReport) end
   end

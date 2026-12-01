@@ -43,7 +43,9 @@ function UI.EffectiveStatsText(book)
   local entity = M.entity(book)
   local defenses = M.defenses(book.damageDefenses or book.damage_defenses, book, entity)
   local parts = { L("modifier_effective_values"), L("modifier_effective_hp", tonumber(entity.hit_points) or 0, M.maximum(entity, book)),
-    L("modifier_effective_threshold", M.threshold(entity, book)), "RDB " .. defenses.rdb, L("modifier_effective_speed", Core.Movement.clamp_speed((tonumber(entity.movement_speed) or 100) + M.total(book, "movement_speed", entity))) }
+    L("modifier_effective_threshold", M.threshold(entity, book)),
+    L("damage_rdb") .. " " .. L("damage_rdb_values", defenses.rdb_physical, defenses.rdb_magic),
+    L("modifier_effective_speed", Core.Movement.clamp_speed((tonumber(entity.movement_speed) or 100) + M.total(book, "movement_speed", entity))) }
   for _, tag in ipairs(Core.Damage.TAGS) do
     if (defenses.resists[tag] or 0) ~= 0 then parts[#parts + 1] = L("modifier_stat_rd_" .. tag) .. " " .. defenses.resists[tag] end
   end

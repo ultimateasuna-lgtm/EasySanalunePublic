@@ -105,9 +105,15 @@ local function request_player_survival_sync(playerName, cacheKey, localName, now
   if request and now < request.retryAt then return end
   -- Espacer les nouvelles tentatives quand le joueur ne répond pas.
   local delay = request and math.min(2 * request.delay, PLAYER_SURVIVAL_CACHE_TTL) or PLAYER_SURVIVAL_REQUEST_COOLDOWN
-  survivalRequests[cacheKey] = { retryAt = now + delay, delay = delay }
-  local msg = Core.Protocol.build_player_survival_request(localName, now, true, Core.VERSION)
+  request = { retryAt = now + delay, delay = delay }
+  survivalRequests[cacheKey] = request
+  local msg = Core.Protocol.build_player_survival_request(localName, now, true, Core.VERSION, true)
   C_ChatInfo.SendAddonMessage(I.ADDON_CHANNEL, msg, "WHISPER", playerName)
+  C_Timer.After(0.5, function()
+    if survivalRequests[cacheKey] ~= request then return end
+    local legacy = Core.Protocol.build_player_survival_request(localName, now, true, Core.VERSION)
+    C_ChatInfo.SendAddonMessage(I.ADDON_CHANNEL, legacy, "WHISPER", playerName)
+  end)
 end
 
 local function cancel_player_survival_hover_hide(frame)
@@ -188,12 +194,22 @@ local function fade_out_player_survival_hover_frame(frame, immediate)
   end
 end
 
+local protectionKeys = { "damage_rdb", "damage_rdb_physical", "damage_rdb_magic", "damage_barrier" }
 local function protection_text(source)
+  local values = {}
   local defenses = type(source) == "table" and source.barrier
-  if not defenses then return end
-  local rdb = defenses.rdb > 0 and tostring(defenses.rdb) or nil
-  local barrier = defenses.barrier_max > 0 and I.l_get("damage_status_barrier", defenses.barrier_current, defenses.barrier_max) or nil
-  return rdb, barrier
+  if defenses then
+    if defenses.rdb_physical and defenses.rdb_magic then
+      values.damage_rdb_physical = tostring(defenses.rdb_physical)
+      values.damage_rdb_magic = tostring(defenses.rdb_magic)
+    elseif defenses.rdb > 0 then
+      values.damage_rdb = tostring(defenses.rdb)
+    end
+    if defenses.barrier_max > 0 then
+      values.damage_barrier = I.l_get("damage_status_barrier", defenses.barrier_current, defenses.barrier_max)
+    end
+  end
+  return values
 end
 
 local function health_text(snapshot, source)
@@ -243,11 +259,11 @@ local function append_survival_tooltip_lines(tooltip, source)
     UI.Widgets.TooltipLine(tooltip, string.format("%s : %s", I.l_get("ui_label_rda"), tostring(tonumber(snapshot.rda) or 0)), "TEXT_DIM")
     UI.Widgets.TooltipLine(tooltip, string.format("%s : %s", I.l_get("ui_label_rda_crit"), tostring(tonumber(snapshot.rda_crit) or 0)), "TEXT_DIM")
   end
-  local rdb, barrier = protection_text(source)
-  for _, entry in ipairs({ { "damage_rdb", rdb }, { "damage_barrier", barrier } }) do
-    if entry[2] then
-      if tooltip.AddDoubleLine then UI.Widgets.TooltipPair(tooltip, I.l_get(entry[1]), entry[2])
-      else UI.Widgets.TooltipLine(tooltip, I.l_get(entry[1]) .. "  " .. entry[2], "TEXT_DIM") end
+  local protections = protection_text(source)
+  for _, key in ipairs(protectionKeys) do
+    if protections[key] then
+      if tooltip.AddDoubleLine then UI.Widgets.TooltipPair(tooltip, I.l_get(key), protections[key])
+      else UI.Widgets.TooltipLine(tooltip, I.l_get(key) .. "  " .. protections[key], "TEXT_DIM") end
     end
   end
   UI.Widgets.TooltipLine(tooltip, survival_version_text(source), "TEXT_DIM")
@@ -293,9 +309,8 @@ local function ensure_player_survival_hover_frame()
     "ui_label_durability",
     "ui_label_rda",
     "ui_label_rda_crit",
-    "damage_rdb",
-    "damage_barrier",
   }
+  for _, key in ipairs(protectionKeys) do rowKeys[#rowKeys + 1] = key end
 
   local previous = frame.title
   for i = 1, #rowKeys do
@@ -320,8 +335,7 @@ local function ensure_player_survival_hover_frame()
     frame.values[key] = row.value
     if key == "vitality_status" then frame.statusRow = row end
     if key == "ui_label_rda_crit" then frame.lastBaseRow = row end
-    if key == "damage_rdb" then frame.rdbRow = row; row:Hide() end
-    if key == "damage_barrier" then frame.barrierRow = row; row:Hide() end
+    if frame.lastBaseRow and row ~= frame.lastBaseRow then row:Hide() end
     previous = row
   end
 
@@ -343,22 +357,28 @@ local function update_survival_values(frame, source)
   frame.values["ui_label_durability"]:SetText(I.format_durability_text(snapshot))
   frame.values["ui_label_rda"]:SetText(tostring(tonumber(snapshot.rda) or 0))
   frame.values["ui_label_rda_crit"]:SetText(tostring(tonumber(snapshot.rda_crit) or 0))
-  local rdb, barrier = protection_text(source)
-  frame.values.damage_rdb:SetText(rdb or "")
-  frame.rdbRow:SetShown(rdb ~= nil)
-  frame.values.damage_barrier:SetText(barrier or "")
-  frame.barrierRow:ClearAllPoints()
-  frame.barrierRow:SetPoint("TOPLEFT", rdb and frame.rdbRow or frame.lastBaseRow, "BOTTOMLEFT", 0, -4)
-  frame.barrierRow:SetShown(barrier ~= nil)
+  local protections = protection_text(source)
+  local lastRow, protectionHeight = frame.lastBaseRow, 0
+  for _, key in ipairs(protectionKeys) do
+    local value = frame.values[key]
+    local row = value:GetParent()
+    value:SetText(protections[key] or "")
+    row:SetShown(protections[key] ~= nil)
+    if protections[key] then
+      row:ClearAllPoints()
+      row:SetPoint("TOPLEFT", lastRow, "BOTTOMLEFT", 0, -4)
+      lastRow, protectionHeight = row, protectionHeight + 22
+    end
+  end
   frame.title:SetHeight(0)
   frame.title:SetHeight(math.max(14, frame.title:GetStringHeight()))
   frame.version:SetText(survival_version_text(source))
   frame.version:ClearAllPoints()
-  frame.version:SetPoint("TOPLEFT", barrier and frame.barrierRow or rdb and frame.rdbRow or frame.lastBaseRow, "BOTTOMLEFT", 0, -8)
+  frame.version:SetPoint("TOPLEFT", lastRow, "BOTTOMLEFT", 0, -8)
   frame.version:SetPoint("RIGHT", frame, "RIGHT", -8, 0)
   frame.version:SetHeight(0)
   frame.version:SetHeight(math.max(14, frame.version:GetStringHeight()))
-  frame:SetHeight(162 + statusHeight - 18 + frame.title:GetHeight() + frame.version:GetHeight() + (rdb and 22 or 0) + (barrier and 22 or 0))
+  frame:SetHeight(162 + statusHeight - 18 + frame.title:GetHeight() + frame.version:GetHeight() + protectionHeight)
 end
 
 function I.refresh_own_survival_hover()

@@ -1,5 +1,5 @@
 ## Interface: 90207
-## Version: 3.0.7
+## Version: 3.0.8
 ## Title: EasySanalune
 ## Author: Cylliha
 ## Notes: Addon de gestion du jeu de rôle et des combats RP pour Epsilon.

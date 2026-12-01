@@ -448,6 +448,9 @@ end
 
 function D.defenses(value)
   local raw = type(value) == "table" and value or {}
+  local legacyRdb = D.amount(raw.rdb) or 0
+  local physical = D.amount(raw.rdb_physical) or legacyRdb
+  local magic = D.amount(raw.rdb_magic) or legacyRdb
   local maximum = D.amount(raw.barrier_max) or 0
   local resists, ranks = {}, {}
   if type(raw.resists) == "table" then
@@ -462,15 +465,21 @@ function D.defenses(value)
       if rank == 2 or rank == 3 then ranks[tag] = rank end
     end
   end
-  return { rdb = D.amount(raw.rdb) or 0, barrier_max = maximum,
+  -- Les anciens clients reçoivent uniquement la réduction commune aux deux natures.
+  return { rdb = math.min(physical, magic), rdb_physical = physical, rdb_magic = magic, barrier_max = maximum,
     barrier_current = math.min(maximum, D.amount(raw.barrier_current) or maximum), resists = resists,
     bossRanks = ranks, debuffRank = D.debuff_rank(raw.debuffRank) }
 end
 
 function D.encode_defenses(value)
   local defenses = D.defenses(value)
-  if defenses.rdb == 0 and defenses.barrier_max == 0 and not next(defenses.resists) and not next(defenses.bossRanks) then return nil end
+  if defenses.rdb_physical == 0 and defenses.rdb_magic == 0 and defenses.barrier_max == 0
+      and not next(defenses.resists) and not next(defenses.bossRanks) then return nil end
   local fields = { defenses.rdb, defenses.barrier_current, defenses.barrier_max }
+  if defenses.rdb_physical ~= defenses.rdb_magic then
+    fields[#fields + 1] = "p=" .. defenses.rdb_physical
+    fields[#fields + 1] = "m=" .. defenses.rdb_magic
+  end
   for index, tag in ipairs(D.TAGS) do
     if defenses.resists[tag] then fields[#fields + 1] = index .. "=" .. defenses.resists[tag] end
     if defenses.bossRanks[tag] then fields[#fields + 1] = "b" .. index .. "=" .. defenses.bossRanks[tag] end
@@ -482,6 +491,11 @@ function D.decode_defenses(text)
   local rdb, current, maximum, tail = tostring(text or ""):match("^(%d+),(%d+),(%d+)(.*)$")
   rdb, current, maximum = D.amount(rdb), D.amount(current), D.amount(maximum)
   if not rdb or not current or not maximum or current > maximum then return nil end
+  local physical, magic, rest = tail:match("^,p=(%d+),m=(%d+)(.*)$")
+  if physical then
+    physical, magic, tail = D.amount(physical), D.amount(magic), rest
+    if not physical or not magic then return nil end
+  end
   local resists, ranks = {}, {}
   while tail ~= "" do
     local boss, index, raw, rest = tail:match("^,(b?)(%d+)=([%-]?%d+)(.*)$")
@@ -490,7 +504,8 @@ function D.decode_defenses(text)
     if not tag or not amount or values[tag] ~= nil or boss == "b" and amount ~= 2 and amount ~= 3 then return nil end
     values[tag], tail = amount, rest
   end
-  return D.defenses({ rdb = rdb, barrier_current = current, barrier_max = maximum, resists = resists, bossRanks = ranks })
+  return D.defenses({ rdb = rdb, rdb_physical = physical, rdb_magic = magic,
+    barrier_current = current, barrier_max = maximum, resists = resists, bossRanks = ranks })
 end
 
 function D.profile_defenses(state, index)
@@ -500,7 +515,8 @@ end
 function D.barrier_status(value, effectTarget, entity)
   local defenses = Core.Modifiers.defenses(value, effectTarget, entity)
   local current, maximum = Core.CombatEffects.barrier_totals(effectTarget)
-  return { rdb = defenses.rdb, barrier_current = defenses.barrier_current + current,
+  return { rdb = defenses.rdb, rdb_physical = defenses.rdb_physical, rdb_magic = defenses.rdb_magic,
+    barrier_current = defenses.barrier_current + current,
     barrier_max = defenses.barrier_max + maximum }
 end
 
@@ -550,12 +566,16 @@ function D.apply(entity, defenses, amount, tags, hit, criticalDamage, effectTarg
   local resistance = amount > 0 and math.min(amount, (specificRD < 0 and amount * specificRD or specificRD) + projectileRD) or 0
   local incoming = amount - resistance
   local status = D.barrier_status(defenses, effectTarget, entity)
-  if flags.drained then status = { rdb = 0, barrier_current = 0, barrier_max = 0 } end
+  if flags.drained then status.barrier_current = 0 end
   -- « Perce RDB » ignore la réduction permanente et la réserve de barrière.
-  local absorbedBarrier = not durabilityOnly and not hit.pierceBarrier and math.min(status.barrier_current, incoming) or 0
+  local pierceRdb = hit.pierceBarrier or D.has_tag(tags, "saignement") or D.has_tag(tags, "hemorragie")
+  local absorbedBarrier = not durabilityOnly and not pierceRdb and not hit.bypassBarrier
+    and math.min(status.barrier_current, incoming) or 0
   local barrierLoss = math.min(status.barrier_current, absorbedBarrier + (hit.barrier or 0))
   -- La RDB de la fiche réduit chaque coup sans se consommer ni exiger de barrière.
-  local rdb = not durabilityOnly and not hit.pierceBarrier and math.min(status.rdb, incoming - absorbedBarrier) or 0
+  local matchingRdb = nature == "magic" and status.rdb_magic or status.rdb_physical
+  local rdb = not durabilityOnly and not pierceRdb and not flags.drained
+    and math.min(matchingRdb, incoming - absorbedBarrier) or 0
   local afterProtection = incoming - absorbedBarrier - rdb
   local baseArmor = before.armor_type ~= "nue"
     and (before.durability_infinite or before.durability_current > 0)

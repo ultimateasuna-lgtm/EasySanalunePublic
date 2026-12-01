@@ -262,8 +262,9 @@ end
 
 function UI.DamageDefensesText(defenses)
   defenses = defenses or D.defenses()
-  if defenses.barrier_max > 0 or defenses.rdb > 0 then
-    return L("damage_defenses_status", defenses.barrier_current, defenses.barrier_max, defenses.rdb)
+  if defenses.barrier_max > 0 or defenses.rdb_physical > 0 or defenses.rdb_magic > 0 then
+    return L("damage_defenses_status", defenses.barrier_current, defenses.barrier_max,
+      defenses.rdb_physical, defenses.rdb_magic)
   end
   return L("damage_defenses")
 end
@@ -294,22 +295,26 @@ function UI.OpenDamageDefensesEditor(read, save)
     hint:SetPoint("TOPLEFT", 8, -4)
     hint:SetPoint("RIGHT", content, "RIGHT", -8, 0)
     hint:SetHeight(46)
-    W.Label(content, L("damage_rdb"), 11, true):SetPoint("TOPLEFT", 8, -60)
-    modal.rdb = number_box(content, 74)
-    modal.rdb:SetPoint("TOPLEFT", 46, -55)
-    W.Tooltip(modal.rdb, L("damage_rdb_hint"))
-    W.Label(content, L("damage_barrier_current_max"), 11, true):SetPoint("TOPLEFT", 148, -60)
+    W.Label(content, L("damage_rdb_physical"), 11, true):SetPoint("TOPLEFT", 8, -56)
+    modal.rdbPhysical = number_box(content, 74)
+    modal.rdbPhysical:SetPoint("TOPLEFT", 8, -74)
+    W.Tooltip(modal.rdbPhysical, L("damage_rdb_hint"))
+    W.Label(content, L("damage_rdb_magic"), 11, true):SetPoint("TOPLEFT", 133, -56)
+    modal.rdbMagic = number_box(content, 74)
+    modal.rdbMagic:SetPoint("TOPLEFT", 133, -74)
+    W.Tooltip(modal.rdbMagic, L("damage_rdb_hint"))
+    W.Label(content, L("damage_barrier_current_max"), 11, true):SetPoint("TOPLEFT", 258, -56)
     modal.barrier = number_box(content, 118)
     modal.barrier:SetMaxLetters(17)
-    modal.barrier:SetPoint("TOPLEFT", 337, -55)
-    W.Label(content, L("damage_debuff_rank"), 11, true):SetPoint("TOPLEFT", 8, -96)
-    modal.debuffHalf = checkbox(content, L("control_demiboss"), 235, -92)
-    modal.debuffBoss = checkbox(content, L("control_boss"), 385, -92)
+    modal.barrier:SetPoint("TOPLEFT", 258, -74)
+    W.Label(content, L("damage_debuff_rank"), 11, true):SetPoint("TOPLEFT", 8, -115)
+    modal.debuffHalf = checkbox(content, L("control_demiboss"), 235, -111)
+    modal.debuffBoss = checkbox(content, L("control_boss"), 385, -111)
     modal.debuffHalf.OnValueChanged = function(_, value) if value then modal.debuffBoss:SetChecked(false, true) end end
     modal.debuffBoss.OnValueChanged = function(_, value) if value then modal.debuffHalf:SetChecked(false, true) end end
-    W.Label(content, L("damage_resistances"), 12, true):SetPoint("TOPLEFT", 8, -130)
+    W.Label(content, L("damage_resistances"), 12, true):SetPoint("TOPLEFT", 8, -149)
     modal.resists, modal.boss, modal.demiboss = {}, {}, {}
-    local groups, top = damage_tag_groups(), 153
+    local groups, top = damage_tag_groups(), 172
     for _, family in ipairs({ "physique", "magique" }) do
       local group = groups[family]
       local height = 33 + #group * 31
@@ -343,8 +348,11 @@ function UI.OpenDamageDefensesEditor(read, save)
       local current, maximum = raw:match("^(%d+)%s*/%s*(%d+)$")
       if not current and raw:match("^%d+$") then current, maximum = raw, raw end
       current, maximum = D.amount(current), D.amount(maximum)
-      local rdb = D.amount(Core.Text.trim(modal.rdb:GetText()))
-      if not rdb or not current or not maximum or current > maximum then modal.error:SetText(L("damage_invalid")); return end
+      local physical = D.amount(Core.Text.trim(modal.rdbPhysical:GetText()))
+      local magic = D.amount(Core.Text.trim(modal.rdbMagic:GetText()))
+      if not physical or not magic or not current or not maximum or current > maximum then
+        modal.error:SetText(L("damage_invalid")); return
+      end
       local resists, ranks = {}, {}
       for tag, box in pairs(modal.resists) do
         local text = Core.Text.trim(box:GetText())
@@ -357,12 +365,12 @@ function UI.OpenDamageDefensesEditor(read, save)
       if not latest then modal:Hide(); I.l_print("spell_target_changed"); return end
       if raw == modal.originalBarrier then current = math.min(D.defenses(latest).barrier_current, maximum) end
       local debuffRank = modal.debuffBoss:GetChecked() and 3 or modal.debuffHalf:GetChecked() and 2 or nil
-      modal.save(D.defenses({ rdb = rdb, barrier_current = current, barrier_max = maximum,
+      modal.save(D.defenses({ rdb_physical = physical, rdb_magic = magic, barrier_current = current, barrier_max = maximum,
         resists = resists, bossRanks = ranks, debuffRank = debuffRank }))
       modal:Hide()
     end, true)
     modal:HookScript("OnHide", function()
-      modal.rdb:ClearFocus(); modal.barrier:ClearFocus()
+      modal.rdbPhysical:ClearFocus(); modal.rdbMagic:ClearFocus(); modal.barrier:ClearFocus()
       for _, box in pairs(modal.resists) do box:ClearFocus() end
     end)
     defensesModal = modal
@@ -371,7 +379,8 @@ function UI.OpenDamageDefensesEditor(read, save)
   defensesModal.read, defensesModal.save = read, save
   defensesModal.originalBarrier = string.format("%d/%d", defenses.barrier_current, defenses.barrier_max)
   defensesModal.barrier:SetText(defensesModal.originalBarrier)
-  defensesModal.rdb:SetText(tostring(defenses.rdb))
+  defensesModal.rdbPhysical:SetText(tostring(defenses.rdb_physical))
+  defensesModal.rdbMagic:SetText(tostring(defenses.rdb_magic))
   defensesModal.debuffHalf:SetChecked(defenses.debuffRank == 2, true)
   defensesModal.debuffBoss:SetChecked(defenses.debuffRank == 3, true)
   for tag, box in pairs(defensesModal.resists) do box:SetText(defenses.resists[tag] and tostring(defenses.resists[tag]) or "") end
