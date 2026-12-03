@@ -6,9 +6,11 @@ Core.Resources = R
 
 R.EVENTS = { "attack", "attack_crit", "defense", "defense_crit", "finish", "finish_crit", "damage_dealt",
   "damage_taken", "damage_incoming", "damage_durability", "damage_armor", "damage_barrier" }
+R.PROTECTION_PERKS = { "rda", "rda_crit", "rdb", "rdb_physical", "rdb_magic" }
 local eventSet, perkSet = {}, { rear_dodge = true, extra_attack = true, hp_regen = true }
 for _, key in ipairs(R.EVENTS) do eventSet[key] = true end
 for _, key in ipairs(Core.Spells.STATS) do perkSet[key] = true end
+for _, key in ipairs(R.PROTECTION_PERKS) do perkSet[key] = true end
 
 local function integer(value, low, high)
   local number = tonumber(value)

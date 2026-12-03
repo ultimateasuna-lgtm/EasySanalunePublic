@@ -148,8 +148,13 @@ local function perk_options()
     { key = "extra_attack", label = L("resource_perk_extra_attack") },
     { key = "hp_regen", label = L("resource_perk_hp_regen") },
   }
+  for _, key in ipairs(R.PROTECTION_PERKS) do
+    entries[#entries + 1] = { key = key, label = L("damage_" .. key) }
+  end
   for _, stat in ipairs(UI.Buffs.GetSpellStatOptions()) do
-    if stat.key ~= "dodge_back_percent" and stat.key ~= "hp_regen" then entries[#entries + 1] = { key = stat.key, label = stat.label } end
+    if stat.key ~= "dodge_back_percent" and stat.key ~= "hp_regen" and stat.key ~= "rdb" then
+      entries[#entries + 1] = { key = stat.key, label = stat.label }
+    end
   end
   return entries
 end

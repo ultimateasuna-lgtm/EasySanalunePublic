@@ -51,7 +51,7 @@ function UI.RefreshCharacterVitality()
     if characterPanel and characterPanel.vitalityStatus then
         local book = Core.Spells.get_list(I.getState())
         characterPanel.vitalityStatus:SetText(UI.VitalityStatusText(book))
-        local state = Core.get_survival_snapshot(I.getState())
+        local state = Core.Modifiers.snapshot(I.getState(), book)
         local stats = { UI.EffectiveStatsText(book), L("character_effective_armor",
             I.get_armor_type_label(state.armor_type), I.format_durability_text(state), state.rda, state.rda_crit) }
         local adjustments = {}

@@ -466,20 +466,22 @@ function D.defenses(value)
     end
   end
   -- Les anciens clients reçoivent uniquement la réduction commune aux deux natures.
-  return { rdb = math.min(physical, magic), rdb_physical = physical, rdb_magic = magic, barrier_max = maximum,
+  return { rdb = math.min(physical, magic), rdb_physical = physical, rdb_magic = magic,
+    rdb_common = D.amount(raw.rdb_common) or 0, barrier_max = maximum,
     barrier_current = math.min(maximum, D.amount(raw.barrier_current) or maximum), resists = resists,
     bossRanks = ranks, debuffRank = D.debuff_rank(raw.debuffRank) }
 end
 
 function D.encode_defenses(value)
   local defenses = D.defenses(value)
-  if defenses.rdb_physical == 0 and defenses.rdb_magic == 0 and defenses.barrier_max == 0
+  if defenses.rdb_common == 0 and defenses.rdb_physical == 0 and defenses.rdb_magic == 0 and defenses.barrier_max == 0
       and not next(defenses.resists) and not next(defenses.bossRanks) then return nil end
   local fields = { defenses.rdb, defenses.barrier_current, defenses.barrier_max }
   if defenses.rdb_physical ~= defenses.rdb_magic then
     fields[#fields + 1] = "p=" .. defenses.rdb_physical
     fields[#fields + 1] = "m=" .. defenses.rdb_magic
   end
+  if defenses.rdb_common > 0 then fields[#fields + 1] = "g=" .. defenses.rdb_common end
   for index, tag in ipairs(D.TAGS) do
     if defenses.resists[tag] then fields[#fields + 1] = index .. "=" .. defenses.resists[tag] end
     if defenses.bossRanks[tag] then fields[#fields + 1] = "b" .. index .. "=" .. defenses.bossRanks[tag] end
@@ -496,6 +498,11 @@ function D.decode_defenses(text)
     physical, magic, tail = D.amount(physical), D.amount(magic), rest
     if not physical or not magic then return nil end
   end
+  local common, remaining = tail:match("^,g=(%d+)(.*)$")
+  if common then
+    common, tail = D.amount(common), remaining
+    if not common then return nil end
+  end
   local resists, ranks = {}, {}
   while tail ~= "" do
     local boss, index, raw, rest = tail:match("^,(b?)(%d+)=([%-]?%d+)(.*)$")
@@ -504,7 +511,7 @@ function D.decode_defenses(text)
     if not tag or not amount or values[tag] ~= nil or boss == "b" and amount ~= 2 and amount ~= 3 then return nil end
     values[tag], tail = amount, rest
   end
-  return D.defenses({ rdb = rdb, rdb_physical = physical, rdb_magic = magic,
+  return D.defenses({ rdb = rdb, rdb_common = common, rdb_physical = physical, rdb_magic = magic,
     barrier_current = current, barrier_max = maximum, resists = resists, bossRanks = ranks })
 end
 
@@ -583,17 +590,17 @@ function D.apply(entity, defenses, amount, tags, hit, criticalDamage, effectTarg
   local passives = Core.LevelPassives
   local natural, naturalCritical, bonusCrit
   if passives then natural, naturalCritical, bonusCrit = passives.armor(effectTarget, baseArmor) end
-  local rda = armor and not flags.open and math.min(before.rda, afterProtection) or 0
-  if natural and natural > 0 and not durabilityOnly and not hit.pierceArmor and not flags.open then
-    rda = math.min(1, afterProtection)
+  local normalReduction, criticalReduction = 0, 0
+  if not durabilityOnly and not hit.pierceArmor and not flags.open then
+    local normalBonus = natural and natural > 0 and 1 or 0
+    local criticalBonus = bonusCrit or (naturalCritical and naturalCritical > 0 and 1 or 0)
+    normalReduction, criticalReduction = Core.Modifiers.armor_reductions(before, effectTarget, entity, normalBonus, criticalBonus)
   end
+  local rda = math.min(normalReduction, afterProtection)
   local durabilityLoss = (durabilityOnly and incoming or armor and afterProtection or 0) + (hit.durability or 0)
 
   local criticalIncoming = (criticalDamage or 0) * (specificRD < 0 and 1 - specificRD or 1)
-  local rdaCrit = armor and not flags.open and math.min(before.rda_crit + (bonusCrit or 0), criticalIncoming, afterProtection - rda) or 0
-  if naturalCritical and naturalCritical > 0 and not durabilityOnly and not hit.pierceArmor and not flags.open then
-    rdaCrit = math.min(1, criticalIncoming, afterProtection - rda)
-  end
+  local rdaCrit = math.min(criticalReduction, criticalIncoming, afterProtection - rda)
   if barrierLoss > 0 then
     local baseLoss = Core.CombatEffects.spend_barrier(effectTarget, barrierLoss)
     defenses.barrier_current = defenses.barrier_current - baseLoss

@@ -416,11 +416,14 @@ local STRINGS = {
   -- Barrière et résistances
   damage_defenses = "RDB, barrière et résistances",
   damage_defenses_status = "Barrière %d/%d · RDB %d phys. / %d mag.",
+  damage_rda = "RDA",
+  damage_rda_crit = "RDA critique",
   damage_rdb = "RDB",
   damage_rdb_physical = "RDB physique",
   damage_rdb_magic = "RDB magique",
   damage_rdb_values = "%d phys. / %d mag.",
   damage_barrier = "Barrière",
+  damage_rdb_common_hint = "Réduit les dégâts physiques et magiques. Cette valeur s’ajoute à la RDB de chaque nature.",
   damage_rdb_hint = "Réduit chaque coup de la nature indiquée. La réduction ne s’épuise pas. Perce RDB traverse cette protection et la barrière.",
   damage_barrier_current_max = "Barrière actuelle / maximale",
   damage_resistances = "Étiquettes",
@@ -1683,7 +1686,7 @@ Choisissez le type d’armure dans la liste. Il remplit les champs avec ses vale
 À zéro, une armure classique passe à la catégorie inférieure et applique ses protections. Une armure spéciale épuisée reste équipée et cesse de protéger. La Fiche affiche l’armure et les protections effectives. Remontez la durabilité de l’armure équipée au-dessus de zéro pour retrouver son type et ses protections personnalisées. Le malus d’armure lourde impose un jet d’esquive de 1 à 50, même si l’armure est détruite pendant le combat.
 
 Barrière et résistances
-La RDA protège des dégâts grâce à l’armure. La RDA critique protège des dégâts critiques. La barrière absorbe les dégâts avant la RDB. Une barrière à 2/2 peut absorber deux dégâts avant de s’épuiser. La RDB physique réduit les coups physiques et la RDB magique réduit les coups magiques. Elles ne s’épuisent pas. Dans l’onglet État général, réglez vos deux RDB, votre barrière et vos résistances, ou consultez l’historique des dégâts.
+La RDA protège des dégâts grâce à l’armure. La RDA critique protège des dégâts critiques. La barrière absorbe les dégâts avant la RDB. Une barrière à 2/2 peut absorber deux dégâts avant de s’épuiser. La RDB physique réduit les coups physiques et la RDB magique réduit les coups magiques. Elles ne s’épuisent pas. La RDB commune s’ajoute aux deux valeurs. Réglez ces protections dans État général pour votre personnage ou dans MJ pour un mob. L’historique des dégâts est accessible dans État général.
 
 La RD Physique couvre Contondant, Tranchant, Perforant, Siège, Acide, Poison et Sonique. Saignement et Hémorragie relèvent de la RD Saignement. La RD Magique couvre Feu, Froid, Chaos, Sacré, Mort, Vie, Foudre, Vide et Arcane. Parmi plusieurs étiquettes, seule la plus forte RD positive s’applique. À défaut, la plus forte vulnérabilité multiplie les dégâts avant les autres protections (-1 pour ×2, -2 pour ×3, -3 pour ×4). Une RD à zéro laisse la vulnérabilité s’appliquer. Un coup sans dégâts reste sans dégâts.
 
@@ -1791,7 +1794,7 @@ RESSOURCES ET BUFFS
 
 Depuis Rands ou Sorts, ouvrez Ressources. Créez une ressource, donnez-lui un nom et fixez son maximum. Dans Gains, choisissez un déclencheur, une fréquence et le nombre de points gagnés. Les gains peuvent dépendre d’une réussite, d’un critique, d’un ennemi achevé ou de dégâts infligés, subis ou absorbés. Les boutons + et − permettent d’ajuster les points à la main. Pour qu’un sort rapporte des points à son lanceur, réglez Gain de ressource (lanceur) dans les issues concernées.
 
-Paliers associe des bonus aux points accumulés. Si un palier accorde une attaque après un critique, un bouton permet de l’utiliser. Dans Sorts liés, réglez le seuil de points nécessaire au lancement et le coût de l’actif.
+Paliers associe des bonus aux points accumulés. Les bonus de RDA et de RDA critique protègent même sans armure équipée. Ils n’ont pas de réserve de durabilité propre. Le bonus de RDB s’applique aux coups physiques et magiques. Les bonus de RDB physique et magique s’ajoutent pour leur nature respective. Si un palier accorde une attaque après un critique, un bouton permet de l’utiliser. Dans Sorts liés, réglez le seuil de points nécessaire au lancement et le coût de l’actif.
 
 Conditions de PV
 Les passifs et les ressources peuvent avoir des limites de PV, bornes incluses. Un minimum de 4 désactive l’effet à 3 PV ou moins. Un minimum et un maximum de 2 réservent l’effet à 2 PV exactement. Une condition globale de ressource peut suspendre les gains et les paliers en conservant les points acquis. Chaque gain et chaque palier peut aussi avoir sa propre condition. Pour un palier, la plage de points reste nécessaire.

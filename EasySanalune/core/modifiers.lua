@@ -124,17 +124,23 @@ function M.clamp_hit_points(entity, book, maximum)
 end
 function M.defenses(value, book, entity)
   local defenses = Core.Damage.defenses(value)
-  local bonus = M.total(book, "rdb", entity)
-  defenses.rdb_physical = math.max(0, math.min(1000000, defenses.rdb_physical + bonus))
-  defenses.rdb_magic = math.max(0, math.min(1000000, defenses.rdb_magic + bonus))
+  local bonus = defenses.rdb_common + M.total(book, "rdb", entity)
+  defenses.rdb_physical = math.max(0, math.min(1000000, defenses.rdb_physical + bonus + M.total(book, "rdb_physical", entity)))
+  defenses.rdb_magic = math.max(0, math.min(1000000, defenses.rdb_magic + bonus + M.total(book, "rdb_magic", entity)))
+  defenses.rdb_common = 0
   defenses.rdb = math.min(defenses.rdb_physical, defenses.rdb_magic)
   for _, tag in ipairs(Core.Damage.TAGS) do
     defenses.resists[tag] = math.max(-1000000, math.min(1000000, (defenses.resists[tag] or 0) + M.total(book, "rd_" .. tag, entity)))
   end
   return defenses
 end
+function M.armor_reductions(snapshot, book, entity, normalBonus, criticalBonus)
+  return math.max(0, snapshot.rda + (normalBonus or 0) + M.total(book, "rda", entity)),
+    math.max(0, snapshot.rda_crit + (criticalBonus or 0) + M.total(book, "rda_crit", entity))
+end
 function M.snapshot(entity, book)
   local snapshot = Core.get_survival_snapshot(entity, book)
+  snapshot.rda, snapshot.rda_crit = M.armor_reductions(snapshot, book, entity)
   snapshot.unconscious_at = M.threshold(entity, book)
   snapshot.max_hit_points = M.maximum(entity, book)
   return snapshot

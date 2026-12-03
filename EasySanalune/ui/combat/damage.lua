@@ -295,18 +295,22 @@ function UI.OpenDamageDefensesEditor(read, save)
     hint:SetPoint("TOPLEFT", 8, -4)
     hint:SetPoint("RIGHT", content, "RIGHT", -8, 0)
     hint:SetHeight(46)
-    W.Label(content, L("damage_rdb_physical"), 11, true):SetPoint("TOPLEFT", 8, -56)
+    W.Label(content, L("damage_rdb"), 11, true):SetPoint("TOPLEFT", 8, -56)
+    modal.rdbCommon = number_box(content, 74)
+    modal.rdbCommon:SetPoint("TOPLEFT", 8, -74)
+    W.Tooltip(modal.rdbCommon, L("damage_rdb_common_hint"))
+    W.Label(content, L("damage_rdb_physical"), 11, true):SetPoint("TOPLEFT", 133, -56)
     modal.rdbPhysical = number_box(content, 74)
-    modal.rdbPhysical:SetPoint("TOPLEFT", 8, -74)
+    modal.rdbPhysical:SetPoint("TOPLEFT", 133, -74)
     W.Tooltip(modal.rdbPhysical, L("damage_rdb_hint"))
-    W.Label(content, L("damage_rdb_magic"), 11, true):SetPoint("TOPLEFT", 133, -56)
+    W.Label(content, L("damage_rdb_magic"), 11, true):SetPoint("TOPLEFT", 258, -56)
     modal.rdbMagic = number_box(content, 74)
-    modal.rdbMagic:SetPoint("TOPLEFT", 133, -74)
+    modal.rdbMagic:SetPoint("TOPLEFT", 258, -74)
     W.Tooltip(modal.rdbMagic, L("damage_rdb_hint"))
-    W.Label(content, L("damage_barrier_current_max"), 11, true):SetPoint("TOPLEFT", 258, -56)
+    W.Label(content, L("damage_barrier_current_max"), 11, true):SetPoint("TOPLEFT", 383, -56)
     modal.barrier = number_box(content, 118)
     modal.barrier:SetMaxLetters(17)
-    modal.barrier:SetPoint("TOPLEFT", 258, -74)
+    modal.barrier:SetPoint("TOPLEFT", 383, -74)
     W.Label(content, L("damage_debuff_rank"), 11, true):SetPoint("TOPLEFT", 8, -115)
     modal.debuffHalf = checkbox(content, L("control_demiboss"), 235, -111)
     modal.debuffBoss = checkbox(content, L("control_boss"), 385, -111)
@@ -348,9 +352,10 @@ function UI.OpenDamageDefensesEditor(read, save)
       local current, maximum = raw:match("^(%d+)%s*/%s*(%d+)$")
       if not current and raw:match("^%d+$") then current, maximum = raw, raw end
       current, maximum = D.amount(current), D.amount(maximum)
+      local common = D.amount(Core.Text.trim(modal.rdbCommon:GetText()))
       local physical = D.amount(Core.Text.trim(modal.rdbPhysical:GetText()))
       local magic = D.amount(Core.Text.trim(modal.rdbMagic:GetText()))
-      if not physical or not magic or not current or not maximum or current > maximum then
+      if not common or not physical or not magic or not current or not maximum or current > maximum then
         modal.error:SetText(L("damage_invalid")); return
       end
       local resists, ranks = {}, {}
@@ -365,11 +370,12 @@ function UI.OpenDamageDefensesEditor(read, save)
       if not latest then modal:Hide(); I.l_print("spell_target_changed"); return end
       if raw == modal.originalBarrier then current = math.min(D.defenses(latest).barrier_current, maximum) end
       local debuffRank = modal.debuffBoss:GetChecked() and 3 or modal.debuffHalf:GetChecked() and 2 or nil
-      modal.save(D.defenses({ rdb_physical = physical, rdb_magic = magic, barrier_current = current, barrier_max = maximum,
+      modal.save(D.defenses({ rdb_common = common, rdb_physical = physical, rdb_magic = magic, barrier_current = current, barrier_max = maximum,
         resists = resists, bossRanks = ranks, debuffRank = debuffRank }))
       modal:Hide()
     end, true)
     modal:HookScript("OnHide", function()
+      modal.rdbCommon:ClearFocus()
       modal.rdbPhysical:ClearFocus(); modal.rdbMagic:ClearFocus(); modal.barrier:ClearFocus()
       for _, box in pairs(modal.resists) do box:ClearFocus() end
     end)
@@ -379,6 +385,7 @@ function UI.OpenDamageDefensesEditor(read, save)
   defensesModal.read, defensesModal.save = read, save
   defensesModal.originalBarrier = string.format("%d/%d", defenses.barrier_current, defenses.barrier_max)
   defensesModal.barrier:SetText(defensesModal.originalBarrier)
+  defensesModal.rdbCommon:SetText(tostring(defenses.rdb_common))
   defensesModal.rdbPhysical:SetText(tostring(defenses.rdb_physical))
   defensesModal.rdbMagic:SetText(tostring(defenses.rdb_magic))
   defensesModal.debuffHalf:SetChecked(defenses.debuffRank == 2, true)
