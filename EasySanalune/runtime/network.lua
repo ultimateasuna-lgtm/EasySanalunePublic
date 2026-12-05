@@ -725,16 +725,17 @@ local function send_rand_request_payload(requestId, channel, sender, safeName, r
     UI.SendSpellRequest(requestId, msg, spellData, function()
       if doubleAction ~= nil and UI.MarkDoubleActionSpent then UI.MarkDoubleActionSpent(actionTarget, requestId) end
       UI.MarkCurrentPlayerTurnPlayed()
-      I.announce_local_rand_roll(safeName)
-      local context = { book = spellData.profileList, name = spellData.statName, offensive = true, targetKey = mobId and "mob:" .. mobId }
+      local fixed = Core.SpellActions.fixed_attack_defense(spellData.spell)
+      if not fixed then I.announce_local_rand_roll(safeName) end
+      local context = { book = spellData.profileList, name = spellData.statName, offensive = true,
+        targetKey = mobId and "mob:" .. mobId, noRoll = fixed ~= nil }
       if UI.RollPlayerAction then
         local targets = (spellData.spell.targeting or spellData.spell.damageType == "support") and spellData.spell.castTargets
           or mobId and { kind = "mob", id = tostring(mobId), name = mobName, npcUnitGuid = spellData.npcUnitGuid }
         UI.RollPlayerAction(reqMin, reqMax, context, true, targets)
-      elseif UI.RollWithStatuses then
-        UI.RollWithStatuses(reqMin, reqMax, context)
-      else
-        RandomRoll(reqMin, reqMax)
+      elseif not fixed then
+        if UI.RollWithStatuses then UI.RollWithStatuses(reqMin, reqMax, context)
+        else RandomRoll(reqMin, reqMax) end
       end
     end, bonusAttack)
     return
@@ -1382,7 +1383,8 @@ function UI.OnAddonMessage(prefix, message, channel, sender, spellContext)
       },
     })
 
-    if UI.ShowMJNotification and not (spellContext and (spellContext.spell.targeting or spellContext.spell.damageType == "support")) then
+    if UI.ShowMJNotification and not (spellContext and (spellContext.spell.targeting or spellContext.spell.damageType == "support"
+        or Core.SpellActions.fixed_attack_defense(spellContext.spell))) then
       UI.ShowMJNotification(requestId)
     end
 

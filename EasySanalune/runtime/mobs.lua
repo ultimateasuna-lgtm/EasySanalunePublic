@@ -135,7 +135,7 @@ function UI.CastMobSpell(mobId, entry, target, released, rangeChecked)
   if spell.id == S.STAND_SPELL_ID then return UI.CastStandBuiltin(mobId) end
   if not UI.CheckSpellTiming(mob, spell, released) then return false end
   if D.spell_has_damage(spell) and #spell.damageTags == 0 then I.l_print("damage_tags_required"); return false end
-  local support = spell.damageType == "support"
+  local support, fixed = spell.damageType == "support", A.fixed_attack_defense(spell)
   if spell.targeting then
     spell.castTargets, spell.castCenter = target and target.targets or {}, target and target.center
     if not UI.ValidateConfiguredSpellTargets(spell, UnitName("player"), mob) then I.l_print("spell_target_changed"); return false end
@@ -175,6 +175,14 @@ function UI.CastMobSpell(mobId, entry, target, released, rangeChecked)
   end
   if UI.pendingRand and GetTime() - (UI.pendingRand.time or 0) <= 8 then I.l_print("spell_follow_busy"); return false end
   if spell.castTurns > 0 and not released then return UI.QueueMobSpellIncantation(mobId, mob, spell, target) end
+  if fixed then
+    local request = request_for(mobId, mob, spell, spell.targeting and spell.castTargets or target and { target } or {})
+    serial = (serial or 0) + 1
+    request.id = "mob-fixed-" .. tostring(serial)
+    UI.SpellTimingAccepted(mob, spell, released)
+    UI.ResolveConfiguredSpellAttack(request)
+    return true
+  end
   if not support and not spell.targeting then
     if not targetUnit then return false end
     local key = spell.damageType == "magic" and "ATK_MAG" or "ATK_PHY"

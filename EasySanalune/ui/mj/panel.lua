@@ -349,29 +349,25 @@ local function doMJRoll(randType, reqId, mobId)
   if UI.RollWithStatuses then UI.RollWithStatuses(rMin, rMax, { book = mob, name = randType, kind = randType, targetKey = UI.StatusRequestActor(req), requestId = reqId }) else RandomRoll(rMin, rMax) end
 end
 
-local function doMJAttack(targets, attackType, isBehindAttack, preferMobCombo, noDodgeAttack, noDefenseAttack, aoe, mental)
+local function doMJAttack(target, attackType, isBehindAttack, preferMobCombo, noDodgeAttack, noDefenseAttack, mental)
   local state = get_state()
   local mobId = state and state.mj_active_mob_id
   local mob = mobId and state.mj_mobs[mobId]
   if not INTERNALS.get_addon_send_channel() then L_print("mj_group_required"); return end
   if not mob then L_print("mj_attack_mob_required"); return end
   if UI.CastRageAttack and UI.ActorStatusFlags(mob).enraged then UI.CastRageAttack(mob); return end
-  if #targets == 0 or not aoe and trim(targets[1]) == "" then
-    L_print(aoe and "mj_aoe_no_selection" or "mj_target_required")
-    return
-  end
+  if trim(target) == "" then L_print("mj_target_required"); return end
   local low, high = parse_command(mob.rands and mob.rands[attackType] or "1-100")
   if not low or not high then L_print("spell_attack_missing"); return end
-  local sent = 0
-  for _, target in ipairs(targets) do
-    if UI.SendMJAttackRequest(target, attackType, low, high, mob.name,
-        mob.crit_off_success, mob.crit_def_success, isBehindAttack, mob.crit_off_failure_visual,
-        preferMobCombo, noDodgeAttack, noDefenseAttack, mobId, nil, aoe and "area" or mental and "mental" or nil) then sent = sent + 1 end
+  if not UI.SendMJAttackRequest(target, attackType, low, high, mob.name,
+      mob.crit_off_success, mob.crit_def_success, isBehindAttack, mob.crit_off_failure_visual,
+      preferMobCombo, noDodgeAttack, noDefenseAttack, mobId, nil, mental and "mental" or nil) then
+    L_print("mj_attack_send_failed")
+    return
   end
-  if sent == 0 then L_print("mj_attack_send_failed"); return end
-  if UI.RollWithStatuses then UI.RollWithStatuses(low, high, { book = mob, name = attackType, kind = attackType, offensive = true, targetKey = #targets == 1 and UnitGUID(UI.SpellGroupUnit(targets[1])) }) else RandomRoll(low, high) end
-  if aoe then L_print("mj_aoe_sent", mob.name, sent, low, high)
-  else L_print("mj_attack_sent", mob.name, targets[1], low, high) end
+  if UI.RollWithStatuses then UI.RollWithStatuses(low, high, { book = mob, name = attackType, kind = attackType,
+      offensive = true, targetKey = UnitGUID(UI.SpellGroupUnit(target)) }) else RandomRoll(low, high) end
+  L_print("mj_attack_sent", mob.name, target, low, high)
 end
 
 local function has_mj_mobs_to_reset(state)
@@ -409,12 +405,88 @@ end
 ------------------------------------------------------------
 -- État de la fenêtre MJ
 ------------------------------------------------------------
-local mobRows = {}
+local mobRows, foldedMobGroups = {}, {}
 local RefreshNotifications = nil
 
 ------------------------------------------------------------
 -- Liste des mobs et accès aux fiches
 ------------------------------------------------------------
+local function mob_group_key(category, subcategory)
+  return Core.Spells.encode_fields(subcategory and { category, subcategory } or { category or "" })
+end
+
+local function unfold_mob_group(category, subcategory)
+  foldedMobGroups[mob_group_key(category)] = nil
+  if subcategory then foldedMobGroups[mob_group_key(category, subcategory)] = nil end
+end
+
+local mobDrag, mobDragPreview
+
+local function cancel_mob_drag()
+  local drag = mobDrag
+  if not drag then return end
+  if drag.target then drag.target.dropHighlight:Hide() end
+  drag.row:SetAlpha(1)
+  mobDragPreview:SetScript("OnUpdate", nil)
+  mobDragPreview:Hide()
+  mobDrag = nil
+end
+
+local function update_mob_drop(elapsed)
+  local drag = mobDrag
+  local viewport = drag.scroll.scrollFrame
+  local cursorX, cursorY = GetCursorPosition()
+  local scale, previewScale = viewport:GetEffectiveScale(), UIParent:GetEffectiveScale()
+  mobDragPreview:ClearAllPoints()
+  mobDragPreview:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", cursorX / previewScale + 14, cursorY / previewScale + 14)
+  local x, y = cursorX / scale, cursorY / scale
+  local top, bottom, left, right = viewport:GetTop(), viewport:GetBottom(), viewport:GetLeft(), viewport:GetRight()
+  local target, edge
+  if top and bottom and left and right and x >= left and x <= right and y >= bottom and y <= top then
+    local direction = y > top - 25 and -1 or y < bottom + 25 and 1 or 0
+    if direction ~= 0 and elapsed > 0 then
+      local bar = drag.scroll.scrollBar
+      local low, high = bar:GetMinMaxValues()
+      bar:SetValue(math.max(low, math.min(high, bar:GetValue() + direction * elapsed * 320)))
+    end
+    for _, group in ipairs(drag.groups) do
+      local rowTop, rowBottom, rowLeft, rowRight = group:GetTop(), group:GetBottom(), group:GetLeft(), group:GetRight()
+      if rowTop and rowBottom and rowLeft and rowRight and y <= rowTop and y > rowBottom and x >= rowLeft and x <= rowRight then
+        if drag.mob then
+          target = group
+        elseif group ~= drag.row and group.dropCategory ~= "" then
+          local sourceIsChild = drag.row.dropSubcategory ~= nil
+          local targetIsChild = group.dropSubcategory ~= nil
+          if sourceIsChild and not targetIsChild then
+            target = group
+          elseif sourceIsChild == targetIsChild then
+            target = group
+            edge = y > (rowTop + rowBottom) / 2 and "TOP" or "BOTTOM"
+          end
+        end
+        break
+      end
+    end
+  end
+  if target ~= drag.target or edge ~= drag.edge then
+    if drag.target then drag.target.dropHighlight:Hide() end
+    drag.target, drag.edge = target, edge
+    if target then
+      local marker = target.dropHighlight
+      marker:ClearAllPoints()
+      if edge then
+        marker:SetPoint(edge .. "LEFT", target, edge .. "LEFT")
+        marker:SetPoint(edge .. "RIGHT", target, edge .. "RIGHT")
+        marker:SetHeight(2)
+      else
+        marker:SetAllPoints(target)
+      end
+      UI.Theme:Color(marker, "SetColorTexture", edge and "HIGHLIGHT" or "BG_SELECTION")
+      marker:Show()
+    end
+  end
+end
+
 local function RefreshMobList()
   if not mjFrame then return end
   local STATE = get_state()
@@ -422,6 +494,7 @@ local function RefreshMobList()
 
   mjFrame.UpdateResetButtonsVisibility(STATE)
 
+  cancel_mob_drag()
   clear_widget_rows(mobRows)
   mobRows = {}
 
@@ -429,20 +502,157 @@ local function RefreshMobList()
   if not content then return end
 
   local mobs = STATE.mj_mobs or {}
-  local sortedIds = {}
-  for id in pairs(mobs) do
-    sortedIds[#sortedIds + 1] = tonumber(id) or id
-  end
-  table.sort(sortedIds)
+  local yOffset, category, subcategory = 0
+  local dropGroups = {}
+  local function stop_drag()
+    local drag = mobDrag
+    if not drag then return end
+    update_mob_drop(0)
+    local target, edge = drag.target, drag.edge
+    cancel_mob_drag()
+    if not target or get_state() ~= STATE or not STATE.mj_enabled or STATE.mj_mobs ~= mobs then return end
 
-  local yOffset = 0
-  for _, mobId in ipairs(sortedIds) do
-    local mob = mobs[mobId]
+    local categoryName, childName = target.dropCategory, target.dropSubcategory
+    local mob = drag.mob
     if mob then
+      if mobs[drag.id] ~= mob then return end
+      categoryName, childName = MJLogic.register_mob_group(STATE, categoryName, childName)
+      if mob.category == categoryName and mob.subcategory == childName then return end
+      if mjFrame.editingMobId == drag.id
+          and MJLogic.mob_category(mjFrame.mobCategory:GetText()) == mob.category
+          and MJLogic.mob_category(mjFrame.mobSubcategory:GetText()) == mob.subcategory then
+        mjFrame.mobCategory:SetText(categoryName or "")
+        mjFrame.mobSubcategory:SetText(childName or "")
+      end
+      mob.category, mob.subcategory = categoryName, childName
+      unfold_mob_group(categoryName, childName)
+    else
+      local sourceCategory, sourceChild = drag.row.dropCategory, drag.row.dropSubcategory
+      local moved, reason = MJLogic.move_mob_group(STATE, sourceCategory, sourceChild, categoryName, childName, edge == "BOTTOM")
+      if not moved then
+        if reason then L_print(reason) end
+        return
+      end
+      if sourceChild then
+        if MJLogic.mob_category(mjFrame.mobCategory:GetText()) == sourceCategory
+            and MJLogic.mob_category(mjFrame.mobSubcategory:GetText()) == sourceChild then
+          mjFrame.mobCategory:SetText(categoryName)
+        end
+        local oldKey = mob_group_key(sourceCategory, sourceChild)
+        local newKey = mob_group_key(categoryName, sourceChild)
+        if oldKey ~= newKey then
+          foldedMobGroups[newKey], foldedMobGroups[oldKey] = foldedMobGroups[oldKey], nil
+        end
+        unfold_mob_group(categoryName)
+      end
+    end
+    _G.EASY_SANALUNE_SAVED_STATE = STATE
+    RefreshMobList()
+  end
+
+  local function start_drag(row, mobId, mob)
+    if not STATE.mj_enabled or get_state() ~= STATE or mobId and mobs[mobId] ~= mob then return end
+    cancel_mob_drag()
+    if not mobDragPreview then
+      local preview = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
+      preview:SetFrameStrata("TOOLTIP")
+      preview:SetSize(174, 24)
+      UI.Widgets.Panel(preview, true)
+      preview.label = UI.Widgets.Label(preview, "", 11, true)
+      preview.label:SetPoint("LEFT", 8, 0)
+      preview.label:SetPoint("RIGHT", -8, 0)
+      preview.label:SetWordWrap(false)
+      mobDragPreview = preview
+    end
+    mobDrag = { row = row, id = mobId, mob = mob, scroll = mjFrame.mobScroll, groups = dropGroups }
+    row.suppressMobClick = true
+    row:SetAlpha(0.45)
+    UI.Tooltip:Hide()
+    mobDragPreview.label:SetText(INTERNALS.escape_chat_message(mob and (mob.name or "?") or row.dropSubcategory or row.dropCategory))
+    update_mob_drop(0)
+    mobDragPreview:SetScript("OnUpdate", function(_, elapsed)
+      if not row:IsVisible() then cancel_mob_drag()
+      elseif not IsMouseButtonDown("LeftButton") then stop_drag()
+      else update_mob_drop(elapsed) end
+    end)
+    mobDragPreview:Show()
+  end
+
+  local function add_group(key, categoryName, childName)
+    local W = UI.Widgets
+    local label = INTERNALS.escape_chat_message(childName or (categoryName ~= "" and categoryName
+      or L_get("mj_mob_uncategorized")))
+    local collapsed = foldedMobGroups[key]
+    local row = W.MenuButton(content, (collapsed and "+ " or "− ") .. label, 190, 24)
+    row:SetPoint("TOPLEFT", content, "TOPLEFT", childName and 12 or 2, yOffset)
+    row.text:SetWordWrap(false)
+    row.dropCategory, row.dropSubcategory = categoryName, childName
+    row.dropHighlight = row:CreateTexture(nil, "BACKGROUND")
+    row.dropHighlight:SetAllPoints(row)
+    UI.Theme:Color(row.dropHighlight, "SetColorTexture", "BG_SELECTION")
+    row.dropHighlight:Hide()
+    dropGroups[#dropGroups + 1] = row
+    W.Tooltip(row, categoryName ~= "" and label .. "\n" .. L_get(childName and "mj_mob_subcategory_drag_hint"
+      or "mj_mob_category_drag_hint") or label)
+    if categoryName ~= "" then
+      row:RegisterForDrag("LeftButton")
+      row:SetScript("OnMouseDown", function(self) self.suppressMobClick = nil end)
+      row:SetScript("OnDragStart", function(self) start_drag(self) end)
+      row:SetScript("OnDragStop", stop_drag)
+    end
+    row:SetScript("OnClick", function(self)
+      if self.suppressMobClick then return end
+      foldedMobGroups[key] = not collapsed or nil
+      RefreshMobList()
+    end)
+    mobRows[#mobRows + 1] = row
+
+    local add = W.NewButton(content, "+", 22, function() mjFrame.CreateMob(categoryName, childName) end)
+    add:SetSize(22, 24)
+    add:SetPoint("TOPRIGHT", content, "TOPRIGHT", -2, yOffset)
+    W.Tooltip(add, L_get("mj_mob_add_here"))
+    mobRows[#mobRows + 1] = add
+
+    local last = add
+    if categoryName ~= "" then
+      local manage = W.NewButton(content, "…", 22, function() mjFrame.ManageMobGroup(categoryName, childName) end)
+      manage:SetSize(22, 24)
+      manage:SetPoint("RIGHT", last, "LEFT", -3, 0)
+      W.Tooltip(manage, L_get("mj_mob_group_manage"))
+      mobRows[#mobRows + 1] = manage
+      last = manage
+    end
+    if categoryName ~= "" and not childName then
+      local sub = W.NewButton(content, L_get("mj_mob_new_subcategory_short"), 59, function()
+        mjFrame.CreateMobGroup(categoryName)
+      end)
+      sub:SetHeight(24)
+      sub:SetPoint("RIGHT", last, "LEFT", -3, 0)
+      W.Tooltip(sub, L_get("mj_mob_new_subcategory"))
+      mobRows[#mobRows + 1] = sub
+      last = sub
+    end
+    row:SetPoint("RIGHT", last, "LEFT", -3, 0)
+    yOffset = yOffset - 26
+  end
+
+  for _, entry in ipairs(MJLogic.mob_catalog(mobs, STATE.mj_mob_categories, STATE.mj_mob_group_order)) do
+    local mobId, mob = entry.id, mobs[entry.id]
+    local categoryKey = mob_group_key(entry.category)
+    local subKey = mob_group_key(entry.category, entry.subcategory)
+    if entry.category ~= category then
+      category, subcategory = entry.category, nil
+      add_group(categoryKey, category)
+    end
+    if not foldedMobGroups[categoryKey] and entry.subcategory ~= "" and subcategory ~= entry.subcategory then
+      subcategory = entry.subcategory
+      add_group(subKey, category, subcategory)
+    end
+    if mob and not foldedMobGroups[categoryKey] and not foldedMobGroups[subKey] then
       local row = CreateFrame("Button", nil, content, "BackdropTemplate")
       UI.Widgets.Border(row)
       row:SetHeight(28)
-      row:SetPoint("TOPLEFT", content, "TOPLEFT", 2, yOffset)
+      row:SetPoint("TOPLEFT", content, "TOPLEFT", entry.subcategory ~= "" and 22 or 12, yOffset)
       row:SetPoint("RIGHT",   content, "RIGHT",   -2, 0)
       row:SetBackdrop({
         bgFile   = "Interface\\Buttons\\WHITE8X8",
@@ -461,7 +671,7 @@ local function RefreshMobList()
 
       local nameFs = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
       nameFs:SetPoint("LEFT", row, "LEFT", 8, 0)
-      nameFs:SetText(mob.name or "?")
+      nameFs:SetText(INTERNALS.escape_chat_message(mob.name or "?"))
       nameFs:SetPoint("RIGHT", row, "RIGHT", -47, 0)
       nameFs:SetJustifyH("LEFT")
       nameFs:SetWordWrap(false)
@@ -482,7 +692,12 @@ local function RefreshMobList()
 
       local capturedId = mobId
       row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-      row:SetScript("OnClick", function(_, button)
+      row:RegisterForDrag("LeftButton")
+      row:SetScript("OnMouseDown", function(self) self.suppressMobClick = nil end)
+      row:SetScript("OnDragStart", function(self) start_drag(self, capturedId, mob) end)
+      row:SetScript("OnDragStop", stop_drag)
+      row:SetScript("OnClick", function(self, button)
+        if self.suppressMobClick then return end
         if button == "RightButton" then
           if mjFrame.EditMob then mjFrame.EditMob(capturedId) end
         else
@@ -495,15 +710,15 @@ local function RefreshMobList()
         end
       end)
       row:SetScript("OnEnter", function(self)
+        if mobDrag then return end
         if STATE.mj_active_mob_id ~= capturedId then
           UI.Theme:Color(self, "SetBackdropColor", "BG_ROW_HOV")
         end
-        if mob.notes and mob.notes ~= "" then
-          UI.Tooltip:SetOwner(self, "ANCHOR_RIGHT")
-          UI.Tooltip:SetThemeText(mob.name or "?", "HIGHLIGHT")
-          UI.Widgets.TooltipLine(UI.Tooltip, mob.notes, "TEXT", true)
-          UI.Tooltip:Show()
-        end
+        UI.Tooltip:SetOwner(self, "ANCHOR_RIGHT")
+        UI.Tooltip:SetThemeText(INTERNALS.escape_chat_message(mob.name or "?"), "HIGHLIGHT")
+        if mob.notes and mob.notes ~= "" then UI.Widgets.TooltipLine(UI.Tooltip, mob.notes, "TEXT", true) end
+        UI.Widgets.TooltipLine(UI.Tooltip, L_get("mj_mob_group_drag_hint"), "TEXT_DIM", true)
+        UI.Tooltip:Show()
       end)
       row:SetScript("OnLeave", function(self)
         if STATE.mj_active_mob_id ~= capturedId then
@@ -539,6 +754,7 @@ end
 local function BuildMJFrame(mjFrame, StdUi)
   local combatPage = CreateFrame("Frame", nil, mjFrame)
   local mobsPage = CreateFrame("Frame", nil, mjFrame)
+  mobsPage:HookScript("OnHide", cancel_mob_drag)
   for _, page in ipairs({ combatPage, mobsPage }) do
     page:SetPoint("TOPLEFT", mjFrame, "TOPLEFT", 0, -36)
     page:SetPoint("BOTTOMRIGHT", mjFrame, "BOTTOMRIGHT")
@@ -604,7 +820,9 @@ local function BuildMJFrame(mjFrame, StdUi)
 
   local mobScroll = StdUi:ScrollFrame(catalog, 196, 128)
   mobScroll:ClearAllPoints()
-  mobScroll:SetPoint("TOPLEFT", catalog, "TOPLEFT", 10, -10)
+  W.NewButton(catalog, L_get("modal_new_section_title"), 204, function() mjFrame.CreateMobGroup() end)
+    :SetPoint("TOPLEFT", catalog, "TOPLEFT", 10, -10)
+  mobScroll:SetPoint("TOPLEFT", catalog, "TOPLEFT", 10, -40)
   mobScroll:SetPoint("BOTTOMRIGHT", catalog, "BOTTOMRIGHT", -10, 126)
   apply_scrollbar_theme(mobScroll)
   mjFrame.mobScroll = mobScroll
@@ -625,7 +843,7 @@ local function BuildMJFrame(mjFrame, StdUi)
     W.Label(card, L_get(title), 13, true):SetPoint("TOPLEFT", 12, -9)
     return card
   end
-  local identityCard = editor_card(nil, 146, "mj_mob_identity")
+  local identityCard = editor_card(nil, 198, "mj_mob_identity")
   local vitalityCard = editor_card(identityCard, 170, "mj_mob_vitality")
   local randsCard = editor_card(vitalityCard, 184, "mj_label_mob_rands")
   local toolsCard = editor_card(randsCard, 94, "mj_mob_tools")
@@ -726,11 +944,31 @@ local function BuildMJFrame(mjFrame, StdUi)
   end)
   damageDefensesButton:HookScript("OnLeave", function() UI.Tooltip:Hide() end)
 
+  local function category_input(labelKey, y)
+    local input = StdUi:SimpleEditBox(identityCard, 170, 20, "")
+    local label = W.Label(identityCard, L_get(labelKey), 11)
+    input:SetPoint("TOPLEFT", identityCard, "TOPLEFT", 112, -y)
+    label:SetPoint("RIGHT", input, "LEFT", -6, 0)
+    if input.SetMaxBytes then input:SetMaxBytes(MJLogic.MAX_CATEGORY_BYTES) end
+    apply_editbox_theme(input)
+    return input
+  end
+  mjFrame.mobCategory = category_input("mj_mob_category", 86)
+  mjFrame.mobSubcategory = category_input("mj_mob_subcategory", 112)
+  local chooseCategory = W.NewButton(identityCard, L_get("mj_mob_choose_category_short"), 68, function()
+    UI.OpenMobCategoryPicker(function(choice)
+      mjFrame.mobCategory:SetText(choice.category)
+      mjFrame.mobSubcategory:SetText(choice.subcategory)
+    end)
+  end)
+  chooseCategory:SetPoint("LEFT", mjFrame.mobCategory, "RIGHT", 6, 0)
+  W.Tooltip(chooseCategory, L_get("mj_mob_choose_category"))
+
   local lblNotes = identityCard:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
   lblNotes:SetText(L_get("mj_label_notes"))
   style_font_string(lblNotes)
   local ebNotes = W.MultiLineBox(identityCard, textFieldWidth, 48, 0)
-  place_mob_field(identityCard, lblNotes, ebNotes, 1, 86)
+  place_mob_field(identityCard, lblNotes, ebNotes, 1, 138)
   mjFrame.ebNotes = ebNotes
 
   -- Rands du mob
@@ -902,6 +1140,7 @@ local function BuildMJFrame(mjFrame, StdUi)
     if mjFrame.mobAttackButton then mjFrame.mobAttackButton:SetEnabled(mob ~= nil) end
     if mjFrame.mobSpellsButton then mjFrame.mobSpellsButton:SetEnabled(mob ~= nil) end
     if mjFrame.duplicateMobButton then mjFrame.duplicateMobButton:SetEnabled(mob ~= nil) end
+    if mjFrame.shareMobButton then mjFrame.shareMobButton:SetEnabled(mob ~= nil) end
     if mjFrame.mobProtectionButton then mjFrame.mobProtectionButton:SetEnabled(mob ~= nil and UI.GetCombatState().active) end
   end
 
@@ -959,6 +1198,8 @@ local function BuildMJFrame(mjFrame, StdUi)
     local STATE = get_state()
     local mob = STATE and STATE.mj_mobs and mobId and STATE.mj_mobs[mobId]
     mjFrame.npcGuid:SetText(mob and mob.npc_guid or "")
+    mjFrame.mobCategory:SetText(mob and mob.category or "")
+    mjFrame.mobSubcategory:SetText(mob and mob.subcategory or "")
     mjFrame.RefreshDamageFields(mob)
     if mjFrame.ebMaxHP then mjFrame.ebMaxHP:SetText(tostring(mob and mob.max_hit_points or DEFAULT_MJ_HIT_POINTS)) end
     if mob and mob.rands then
@@ -1189,8 +1430,13 @@ local function BuildMJFrame(mjFrame, StdUi)
   end)
   mjFrame.duplicateMobButton:SetPoint("LEFT", btnNew, "RIGHT", 6, 0)
   mjFrame.duplicateMobButton:Disable()
-  local btnImport = W.NewButton(catalog, L_get("mj_import_profile_button"), 204)
+  local btnImport = W.NewButton(catalog, L_get("common_import"), 99)
   btnImport:SetPoint("BOTTOMLEFT", 10, 70)
+  mjFrame.shareMobButton = W.NewButton(catalog, L_get("mj_library_share"), 99, function()
+    UI.OpenMobLibraryShare(mjFrame.editingMobId)
+  end)
+  mjFrame.shareMobButton:SetPoint("LEFT", btnImport, "RIGHT", 6, 0)
+  mjFrame.shareMobButton:Disable()
 
   local chooseActive = W.NewButton(actions, L_get("mj_choose_mob"), 168, function()
     UI.OpenActiveMobPicker(function(id)
@@ -1258,206 +1504,6 @@ local function BuildMJFrame(mjFrame, StdUi)
     local cleanTargets = sanitize_mj_player_targets(STATE)
     sanitize_mj_selected_target(STATE, cleanTargets)
     return STATE
-  end
-
-  -- Attaque de zone et sélection des joueurs
-  local aoeSelectedPlayers = {}
-
-  local function update_aoe_row_visual(row)
-    if aoeSelectedPlayers[row.playerName] then
-      UI.Theme:Color(row.selTex, "SetColorTexture", "BG_SELECTION")
-      UI.Theme:Color(row.checkDot, "SetVertexColor", "TOGGLE_ON")
-      UI.Theme:Color(row.nameFs, "SetTextColor", "TEXT")
-    else
-      UI.Theme:Color(row.selTex, "SetColorTexture", nil, 0)
-      UI.Theme:Color(row.checkDot, "SetVertexColor", "TOGGLE_OFF")
-      UI.Theme:Color(row.nameFs, "SetTextColor", "TEXT_DISABLED")
-    end
-  end
-
-  local function open_aoe_modal()
-    local STATE = ensure_attack_targets_state()
-    if not STATE then return end
-    local targets = STATE.mj_player_targets or {}
-    if #targets == 0 then
-      L_print("mj_aoe_no_targets")
-      return
-    end
-
-    local modal = mjFrame.aoeModal
-    if not modal then
-      modal = CreateFrame("Frame", "EasySanaluneAoeModal", UIParent, "BackdropTemplate")
-      modal:SetWidth(260)
-      modal:SetFrameStrata("HIGH")
-      modal:SetFrameLevel(230)
-      modal:SetClampedToScreen(true)
-      modal:EnableMouse(true)
-      apply_panel_theme(modal)
-      make_modal_draggable(modal, "mj_aoe_modal")
-      modal:Hide()
-
-      local titleFs = modal:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-      titleFs:SetPoint("TOPLEFT", modal, "TOPLEFT", 12, -10)
-      style_font_string(titleFs, true)
-      titleFs:SetText(L_get("mj_aoe_modal_title"))
-
-      create_close_button(modal, function() modal:Hide() end, {
-        size = 18,
-        xOffset = -6,
-        yOffset = -6,
-        textOffsetY = 1,
-      })
-
-      local playersLabel = modal:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-      playersLabel:SetPoint("TOPLEFT", modal, "TOPLEFT", 12, -30)
-      style_font_string(playersLabel)
-      UI.Theme:Color(playersLabel, "SetTextColor", "TEXT_DIM")
-      playersLabel:SetText(L_get("mj_aoe_players_label"))
-      modal.playersLabel = playersLabel
-
-      local listContainer = CreateFrame("Frame", nil, modal, "BackdropTemplate")
-      listContainer:SetPoint("TOPLEFT", playersLabel, "BOTTOMLEFT", 0, -2)
-      listContainer:SetWidth(modal:GetWidth() - 22)  -- Fixer la largeur dès la première ouverture, avant le calcul des ancrages.
-      listContainer:SetBackdrop({
-        bgFile   = "Interface\\Buttons\\WHITE8X8",
-        edgeFile = "Interface\\Buttons\\WHITE8X8",
-        edgeSize = 1,
-        insets   = { left = 2, right = 2, top = 2, bottom = 2 },
-      })
-      UI.Theme:Color(listContainer, "SetBackdropColor", "BG_PANEL")
-      UI.Theme:Color(listContainer, "SetBackdropBorderColor", "BORDER_GOLD")
-      modal.listContainer = listContainer
-      modal.playerRowPool = {}
-
-      local modSep = modal:CreateTexture(nil, "ARTWORK")
-      modSep:SetHeight(1)
-      modSep:SetPoint("TOPLEFT", listContainer, "BOTTOMLEFT", 0, -6)
-      modSep:SetPoint("TOPRIGHT", modal, "TOPRIGHT", -10, 0)
-      UI.Theme:Color(modSep, "SetColorTexture", "BORDER_SEP")
-      modal.modSep = modSep
-
-      local aoeBackCheck = StdUi:Checkbox(modal, L_get("mj_attack_back"))
-      aoeBackCheck:SetPoint("TOPLEFT", modSep, "BOTTOMLEFT", 0, -6)
-      apply_checkbox_theme(aoeBackCheck)
-      modal.backCheck = aoeBackCheck
-
-      local aoeNoDodgeCheck = StdUi:Checkbox(modal, L_get("mj_attack_no_dodge"))
-      aoeNoDodgeCheck:SetPoint("TOPLEFT", aoeBackCheck, "BOTTOMLEFT", 0, -4)
-      apply_checkbox_theme(aoeNoDodgeCheck)
-      modal.noDodgeCheck = aoeNoDodgeCheck
-
-      local aoeNoDefenseCheck = StdUi:Checkbox(modal, L_get("mj_attack_no_defense"))
-      aoeNoDefenseCheck:SetPoint("LEFT", aoeNoDodgeCheck, "RIGHT", 22, 0)
-      apply_checkbox_theme(aoeNoDefenseCheck)
-      modal.noDefenseCheck = aoeNoDefenseCheck
-
-      aoeNoDodgeCheck:HookScript("OnClick", function(self)
-        if self:GetChecked() then
-          aoeNoDefenseCheck:SetChecked(false)
-          if aoeNoDefenseCheck.esCheckTex then aoeNoDefenseCheck.esCheckTex:SetShown(false) end
-        end
-      end)
-      aoeNoDefenseCheck:HookScript("OnClick", function(self)
-        if self:GetChecked() then
-          aoeNoDodgeCheck:SetChecked(false)
-          if aoeNoDodgeCheck.esCheckTex then aoeNoDodgeCheck.esCheckTex:SetShown(false) end
-        end
-      end)
-
-      local btnSep = modal:CreateTexture(nil, "ARTWORK")
-      btnSep:SetHeight(1)
-      btnSep:SetPoint("TOPLEFT", aoeNoDodgeCheck, "BOTTOMLEFT", 0, -8)
-      btnSep:SetPoint("TOPRIGHT", modal, "TOPRIGHT", -10, 0)
-      UI.Theme:Color(btnSep, "SetColorTexture", "BORDER_SEP")
-      modal.btnSep = btnSep
-
-      local aoeBtnW = math.floor((240 - 6) / 2)
-      local btnAoeAtkPhys = StdUi:Button(modal, aoeBtnW, 22, L_get("mj_attack_btn_phy"))
-      btnAoeAtkPhys:SetPoint("TOPLEFT", btnSep, "BOTTOMLEFT", 0, -8)
-      apply_button_theme(btnAoeAtkPhys, true)
-      modal.btnAoeAtkPhys = btnAoeAtkPhys
-
-      local btnAoeAtkMag = StdUi:Button(modal, aoeBtnW, 22, L_get("mj_attack_btn_mag"))
-      btnAoeAtkMag:SetPoint("LEFT", btnAoeAtkPhys, "RIGHT", 6, 0)
-      apply_button_theme(btnAoeAtkMag)
-      modal.btnAoeAtkMag = btnAoeAtkMag
-
-      local function launch_aoe(attackType)
-        local sel = {}
-        for name, checked in pairs(aoeSelectedPlayers) do
-          if checked then sel[#sel + 1] = name end
-        end
-        if #sel == 0 then
-          L_print("mj_aoe_no_selection")
-          return
-        end
-        doMJAttack(sel, attackType, modal.backCheck:GetChecked(), false,
-          modal.noDodgeCheck:GetChecked(), modal.noDefenseCheck:GetChecked(), true)
-        modal:Hide()
-      end
-
-      btnAoeAtkPhys:SetScript("OnClick", function() launch_aoe("ATK_PHY") end)
-      btnAoeAtkMag:SetScript("OnClick", function() launch_aoe("ATK_MAG") end)
-
-      mjFrame.aoeModal = modal
-    end
-
-    -- Réutiliser les lignes de joueurs à chaque changement de cibles.
-    local rowPool = modal.playerRowPool
-    for _, row in ipairs(rowPool) do
-      row:Hide()
-    end
-    aoeSelectedPlayers = {}
-    local rowH = 22
-    local yOff = -3
-    local listContainer = modal.listContainer
-    for i, playerName in ipairs(targets) do
-      aoeSelectedPlayers[playerName] = true
-      local row = rowPool[i]
-      if not row then
-        row = CreateFrame("Button", nil, listContainer)
-        row:SetHeight(rowH - 2)
-        local selTex = row:CreateTexture(nil, "BACKGROUND")
-        selTex:SetAllPoints()
-        row.selTex = selTex
-        local checkDot = row:CreateTexture(nil, "OVERLAY")
-        checkDot:SetSize(8, 8)
-        checkDot:SetPoint("LEFT", row, "LEFT", 4, 0)
-        checkDot:SetTexture("Interface\\Buttons\\WHITE8X8")
-        local dotMask = row:CreateMaskTexture()
-        dotMask:SetSize(8, 8)
-        dotMask:SetPoint("CENTER", checkDot, "CENTER", 0, 0)
-        dotMask:SetTexture("Interface\\CharacterFrame\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
-        checkDot:AddMaskTexture(dotMask)
-        row.checkDot = checkDot
-        local nameFs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        nameFs:SetPoint("LEFT", row, "LEFT", 18, 0)
-        row.nameFs = nameFs
-        row:SetScript("OnClick", function(self)
-          aoeSelectedPlayers[self.playerName] = not aoeSelectedPlayers[self.playerName]
-          update_aoe_row_visual(self)
-        end)
-        rowPool[i] = row
-      end
-      row.playerName = playerName
-      row:ClearAllPoints()
-      row:SetPoint("TOPLEFT", listContainer, "TOPLEFT", 4, yOff)
-      row:SetWidth(listContainer:GetWidth() - 8)
-      row.nameFs:SetText(get_display_name_for(playerName))
-      row:Show()
-      update_aoe_row_visual(row)
-      yOff = yOff - rowH
-    end
-
-    local listH = #targets * rowH + 6
-    listContainer:SetHeight(listH)
-    local modalH = 28 + 16 + 2 + listH + 7 + 18 + 4 + 18 + 9 + 22 + 12
-    modal:SetHeight(modalH)
-
-    modal:ClearAllPoints()
-    modal:SetPoint("TOPLEFT", mjFrame, "TOPRIGHT", 6, 0)
-    apply_modal_position(modal, "mj_aoe_modal")
-    modal:Show()
   end
 
   local targetDropBtn = CreateFrame("Button", nil, actions, "BackdropTemplate")
@@ -1651,20 +1697,13 @@ local function BuildMJFrame(mjFrame, StdUi)
   btnAtkMag:SetPoint("LEFT", btnAtkPhys, "RIGHT", 6, 0)
   apply_button_theme(btnAtkMag)
 
-  local btnAoe = StdUi:Button(actions, 64, 20, L_get("mj_attack_btn_aoe"))
-  btnAoe:SetPoint("LEFT", btnAtkMag, "RIGHT", 6, 0)
-  mjFrame.aoeButton, mjFrame.attackMagicButton = btnAoe, btnAtkMag
-  apply_button_theme(btnAoe)
-
   -- Aligner les boutons d’attaque et de gestion des cibles sur les bords du panneau.
   local function layout_attacks()
     local available = math.max(24, actions:GetWidth() - 28)
-    local cell = math.max(1, (available - 18) / 4)
+    local cell = math.max(1, math.floor((available - 12) / 4))
     local pair = math.max(1, (available - 6) / 2)
-    local targetExtra = math.min(18, math.max(0, cell - 50))
-    attackTargetWidth = cell + targetExtra
+    attackTargetWidth = available - 12 - 2 * cell
     targetDropBtn:SetWidth(attackTargetWidth)
-    btnAoe:SetWidth(cell - targetExtra)
     for _, button in ipairs({ btnAtkPhys, btnAtkMag, btnTargetAdd, btnTargetRemove }) do
       button:SetWidth(cell)
     end
@@ -1674,7 +1713,7 @@ local function BuildMJFrame(mjFrame, StdUi)
     end
   end
   mjFrame.attackControls = {
-    target = targetDropBtn, physical = btnAtkPhys, magic = btnAtkMag, aoe = btnAoe,
+    target = targetDropBtn, physical = btnAtkPhys, magic = btnAtkMag,
     back = attackBackCheck, combo = attackComboCheck, noDodge = attackNoDodgeCheck, noDefense = attackNoDefenseCheck, mental = attackMentalCheck,
     targetInput = ebTargetManage, add = btnTargetAdd, remove = btnTargetRemove,
     group = btnTargetGroupFill, sync = btnRefreshMobs, resetMobs = btnResetMobs, resetTargets = btnResetTargets,
@@ -1860,24 +1899,66 @@ local function BuildMJFrame(mjFrame, StdUi)
   refresh_attack_target_dropdown_label()
 
   local function attack(key)
-    doMJAttack({ get_selected_attack_target_name() }, key, attackBackCheck:GetChecked(),
-      attackComboCheck:GetChecked(), attackNoDodgeCheck:GetChecked(), attackNoDefenseCheck:GetChecked(), false, attackMentalCheck:GetChecked())
+    doMJAttack(get_selected_attack_target_name(), key, attackBackCheck:GetChecked(),
+      attackComboCheck:GetChecked(), attackNoDodgeCheck:GetChecked(), attackNoDefenseCheck:GetChecked(), attackMentalCheck:GetChecked())
   end
   btnAtkPhys:SetScript("OnClick", function() attack("ATK_PHY") end)
   btnAtkMag:SetScript("OnClick", function() attack("ATK_MAG") end)
 
-  btnAoe:SetScript("OnClick", function()
-    open_aoe_modal()
-  end)
+  mjFrame.CreateMobGroup = function(parentCategory)
+    local state = get_state()
+    if not state or not state.mj_enabled then return end
+    UI.OpenMobGroupEditor(parentCategory, function(name)
+      if get_state() ~= state or not state.mj_enabled then return false end
+      local category, subcategory = MJLogic.register_mob_group(state, parentCategory or name, parentCategory and name)
+      unfold_mob_group(category, subcategory)
+      _G.EASY_SANALUNE_SAVED_STATE = state
+      RefreshMobList()
+      return true
+    end)
+  end
 
-  -- Créer immédiatement le mob avec son nom par défaut.
-  btnNew:SetScript("OnClick", function()
+  mjFrame.ManageMobGroup = function(category, subcategory)
+    local state = get_state()
+    if not state or not state.mj_enabled then return end
+    local function change(name)
+      if get_state() ~= state or not state.mj_enabled then return false end
+      local changed, reason = MJLogic.change_mob_group(state, category, subcategory, name)
+      if not changed then
+        L_print(reason or "mj_mob_group_missing")
+        return false
+      end
+
+      local categoryInput, subcategoryInput = mjFrame.mobCategory, mjFrame.mobSubcategory
+      if MJLogic.mob_category(categoryInput:GetText()) == category then
+        if subcategory then
+          if MJLogic.mob_category(subcategoryInput:GetText()) == subcategory then subcategoryInput:SetText(name or "") end
+        else
+          categoryInput:SetText(name or "")
+          if not name then subcategoryInput:SetText("") end
+        end
+      end
+
+      foldedMobGroups[mob_group_key(category, subcategory)] = nil
+      if subcategory then unfold_mob_group(category, name) else unfold_mob_group(name) end
+      _G.EASY_SANALUNE_SAVED_STATE = state
+      RefreshMobList()
+      return true
+    end
+    UI.OpenMobGroupEditor(subcategory and category, change, subcategory or category,
+      function() return change(nil) end, function(export) return UI.OpenMobGroupShare(category, subcategory, export) end)
+  end
+
+  -- Les nouveaux mobs utilisent le même formulaire quel que soit leur groupe.
+  mjFrame.CreateMob = function(category, subcategory)
     local STATE = get_state()
-    if not STATE then return end
+    if not STATE or not STATE.mj_enabled then return end
+    category, subcategory = MJLogic.register_mob_group(STATE, category, subcategory)
     if type(STATE.mj_mobs) ~= "table" then STATE.mj_mobs = {} end
     local newId = next_mob_id(STATE)
     local mob = {
-      name = L_get("mj_new_mob_name"), notes = "", hit_points = DEFAULT_MJ_HIT_POINTS, armor_type = DEFAULT_MJ_ARMOR_TYPE,
+      name = L_get("mj_new_mob_name"), notes = "", category = category, subcategory = subcategory,
+      hit_points = DEFAULT_MJ_HIT_POINTS, armor_type = DEFAULT_MJ_ARMOR_TYPE,
       rands = { PHY_DEF = "1-100", MAG_DEF = "1-100", DODGE = "1-100", ATK_PHY = "1-100", ATK_MAG = "1-100" },
       crit_off_success = DEFAULT_CRIT_THRESHOLD, crit_def_success = DEFAULT_CRIT_THRESHOLD,
       dodge_back_percent = DEFAULT_MJ_DODGE_BACK_PERCENT, support_text = "1-100",
@@ -1886,12 +1967,11 @@ local function BuildMJFrame(mjFrame, StdUi)
     STATE.mj_mobs[newId] = mob
     STATE.mj_active_mob_id = newId
     _G.EASY_SANALUNE_SAVED_STATE = STATE
-    mjFrame.editingMobId = newId
-    ebName:SetText(L_get("mj_new_mob_name"))
-    ebNotes:SetText("")
-    mjFrame.RefreshRandFields(newId)
+    unfold_mob_group(category, subcategory)
+    mjFrame.EditMob(newId)
     RefreshMobList()
-  end)
+  end
+  btnNew:SetScript("OnClick", function() mjFrame.CreateMob() end)
 
   btnSave:SetScript("OnClick", function()
     local STATE = get_state()
@@ -1902,6 +1982,9 @@ local function BuildMJFrame(mjFrame, StdUi)
       return
     end
     local notes = trim(ebNotes:GetText())
+    local category = MJLogic.mob_category(mjFrame.mobCategory:GetText())
+    local subcategory = MJLogic.mob_category(mjFrame.mobSubcategory:GetText())
+    if subcategory and not category then L_print("mj_mob_category_required"); return end
     local rawGuid = trim(mjFrame.npcGuid:GetText())
     local npcGuid = MJLogic.npc_guid(rawGuid)
     if rawGuid ~= "" and not npcGuid then L_print("mj_npc_guid_invalid"); return end
@@ -1927,6 +2010,7 @@ local function BuildMJFrame(mjFrame, StdUi)
       if UI.UpdateActorVitality then UI.UpdateActorVitality(mob) end
       mob.name  = name
       mob.notes = notes
+      mob.category, mob.subcategory = category, subcategory
       mob.rands = rands
       mob.crit_off_success = critOff
       mob.crit_def_success = critDef
@@ -1951,7 +2035,7 @@ local function BuildMJFrame(mjFrame, StdUi)
       STATE.mj_mobs[newId] = {
         name = name,
         npc_guid = npcGuid,
-        notes = notes,
+        notes = notes, category = category, subcategory = subcategory,
         rands = rands,
         crit_off_success = critOff,
         crit_def_success = critDef,
@@ -1974,6 +2058,8 @@ local function BuildMJFrame(mjFrame, StdUi)
     end
     if UI.UpdateActorVitality then UI.UpdateActorVitality(STATE.mj_mobs[mjFrame.editingMobId]) end
     mjFrame.RefreshDamageFields(STATE.mj_mobs[mjFrame.editingMobId], true)
+    MJLogic.register_mob_group(STATE, category, subcategory)
+    unfold_mob_group(category, subcategory)
     _G.EASY_SANALUNE_SAVED_STATE = STATE
     RefreshMobList()
   end)
@@ -2205,15 +2291,8 @@ local function BuildMJFrame(mjFrame, StdUi)
   impHint:SetText(L_get("mj_import_modal_hint"))
   style_font_string(impHint)
 
-  local impScroll = StdUi:ScrollFrame(importModal, 400, 148)
-  impScroll:SetPoint("TOPLEFT", importModal, "TOPLEFT", 14, -54)
-  apply_scrollbar_theme(impScroll)
-
-  local impEb = StdUi:SimpleEditBox(impScroll.scrollChild, 390, 500, "")
-  impEb:SetPoint("TOPLEFT", impScroll.scrollChild, "TOPLEFT", 0, 0)
-  impEb:SetMultiLine(true)
-  if impEb.SetWordWrap then impEb:SetWordWrap(true) end
-  apply_editbox_theme(impEb)
+  local impEb = W.MultiLineBox(importModal, 402, 148, 0)
+  impEb:SetPoint("TOPLEFT", importModal, "TOPLEFT", 14, -54)
 
   local btnImpCancel = StdUi:Button(importModal, 80, 22, L_get("common_cancel"))
   btnImpCancel:SetPoint("BOTTOMRIGHT", importModal, "BOTTOMRIGHT", -14, 14)
@@ -2224,7 +2303,11 @@ local function BuildMJFrame(mjFrame, StdUi)
   btnImpConfirm:SetPoint("RIGHT", btnImpCancel, "LEFT", -8, 0)
   apply_button_theme(btnImpConfirm, true)
   btnImpConfirm:SetScript("OnClick", function()
-    local text   = impEb:GetText()
+    local text = trim(impEb:GetText())
+    if MJLogic.is_mob_share(text) then
+      if UI.ImportMobLibrary(text) then importModal:Hide() else L_print("mj_library_invalid") end
+      return
+    end
     local parsed = deserialize_profile(text)
     if not parsed then
       L_print("mj_import_invalid")
@@ -2722,6 +2805,10 @@ function UI.RefreshMobDamage(mob)
   local state = get_state()
   if state and state.mj_mobs and state.mj_mobs[mjFrame.editingMobId] == mob then mjFrame.RefreshDamageFields(mob, true) end
   UI.RefreshMJPanel()
+end
+
+function UI.RefreshMobLibrary()
+  RefreshMobList()
 end
 
 function UI.RefreshMJPanel()

@@ -1,5 +1,5 @@
 ## Interface: 90207
-## Version: 3.0.8
+## Version: 3.0.9
 ## Title: EasySanalune
 ## Author: Cylliha
 ## Notes: Addon de gestion du jeu de rôle et des combats RP pour Epsilon.
@@ -62,6 +62,7 @@ runtime\damage.lua
 runtime\player_visuals.lua
 runtime\npc_visuals.lua
 runtime\mobs.lua
+runtime\mob_library.lua
 runtime\resources.lua
 runtime\modifiers.lua
 ui\window\controls.lua

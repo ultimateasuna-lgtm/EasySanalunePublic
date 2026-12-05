@@ -435,7 +435,7 @@ function UI.HandleDamageMessage(message, channel, sender)
     return true
   end
   local fieldCount = version == "7" and 13 or (version == "3" or signed) and 12 or extended and 10 or 9
-  if #fields ~= fieldCount or fields[4] ~= combatId or not UI.IsSpellMJPeer(sender) then return true end
+  if #fields ~= fieldCount or fields[4] ~= combatId or not UI.SpellSamePlayer(sender, UI.GetCombatState().startedBy) then return true end
   if received[id] then UI.SendSpellPacket(received[id], sender); return true end
   local record = tracked[fields[5]] or UI.GetSpellDamageTarget(fields[5])
   local amount, tags = D.amount(fields[6]), D.decode_tags(fields[7])

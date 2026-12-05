@@ -225,7 +225,10 @@ local function key(target) return target.kind .. ":" .. target.id end
 function UI.ChooseConfiguredSpellTargets(spell, caster, casterMob, callback)
   local targeting = spell.targeting
   local pool, errorKey = UI.GetConfiguredSpellCandidates(targeting, caster, casterMob)
-  if not pool or #pool == 0 then I.l_print(errorKey or "spell_target_empty"); return false end
+  if not pool or #pool == 0 then
+    I.l_print(errorKey or (A.is_area(targeting) and "spell_area_no_detected" or "spell_target_empty"))
+    return false
+  end
   local shape, limit = targeting.shape, A.target_limit(targeting)
   local title = L("spell_target_cast_title", I.escape_chat_message(spell.name))
   local combat = UI.GetCombatState()
@@ -257,24 +260,35 @@ function UI.ChooseConfiguredSpellTargets(spell, caster, casterMob, callback)
   end
 
   local function measure(center)
-    UI.MeasureConfiguredSpellTargets(pool, casterMob, function(positions, origin, facing)
+    UI.MeasureConfiguredSpellTargets(pool, casterMob, function(positions, origin, facing, fallback)
       if center then origin = positions[key(center)] end
-      local detected, possible, missing = {}, {}, false
+      local alternateOrigin = center and fallback.positions[key(center)] or not center and fallback.origin
+      local function between(first, second)
+        local a, b = positions[key(first)], positions[key(second)]
+        if A.different_target_space(a, b) then return nil, true end
+        local distance = A.target_distance(a, b)
+        if distance then return distance end
+        a, b = fallback.positions[key(first)], fallback.positions[key(second)]
+        return A.target_distance(a, b), A.different_target_space(a, b)
+      end
+      local detected, possible, unmeasured, missing = {}, {}, {}, false
       if shape == "chain" then
         detected[1], possible[1] = center, center
         local used = { [key(center)] = true }
         for _, target in ipairs(pool) do
-          local position = positions[key(target)]
-          if target ~= center and not A.different_target_space(positions[key(center)], position) then possible[#possible + 1] = target end
-          if not position then missing = true end
+          if target ~= center then
+            local distance, elsewhere = between(center, target)
+            if not elsewhere then possible[#possible + 1] = target end
+            if not distance and not elsewhere then missing = true end
+          end
         end
         while #detected < limit do
           local nearest, minimum
-          local previous = positions[key(detected[#detected])]
+          local previous = detected[#detected]
           for _, target in ipairs(pool) do
             if not used[key(target)] then
-              local distance = A.target_distance(previous, positions[key(target)])
-              if not distance and previous then missing = true end
+              local distance, elsewhere = between(previous, target)
+              if not distance and not elsewhere then missing = true end
               if distance and distance <= targeting.jump and (not minimum or distance < minimum) then
                 nearest, minimum = target, distance
               end
@@ -286,29 +300,45 @@ function UI.ChooseConfiguredSpellTargets(spell, caster, casterMob, callback)
       else
         for _, target in ipairs(pool) do
           local inside = A.in_area(targeting, origin, positions[key(target)], facing)
+          if inside == nil then
+            inside = A.in_area(targeting, alternateOrigin, fallback.positions[key(target)], fallback.facing)
+          end
+          if inside == nil then inside = A.area_from_distance(targeting, fallback.distances[key(target)]) end
           if inside then detected[#detected + 1] = target end
-          if inside ~= false then possible[#possible + 1] = target end
-          if inside == nil then missing = true end
+          if inside == nil then
+            local id = key(target)
+            local reason = fallback.replies[id] or "spell_measure_empty"
+            if positions[id] or fallback.positions[id] then
+              reason = "spell_measure_frame"
+              if not origin and not alternateOrigin then reason = "spell_measure_origin"
+              elseif (shape == "cone" or shape == "line") and not facing and not fallback.facing then
+                reason = "spell_measure_facing"
+              end
+            end
+            unmeasured[#unmeasured + 1] = I.escape_chat_message(target.name) .. " (" .. L(reason) .. ")"
+          end
         end
+        if #unmeasured > 0 then I.l_print("spell_target_unmeasured", table.concat(unmeasured, ", ")) end
+        if #detected == 0 then I.l_print("spell_area_no_detected"); return end
+        if #detected > limit then I.l_print("spell_target_limit", limit); return end
+        confirm(detected, center)
+        return
       end
       if #possible == 0 then I.l_print("spell_target_empty"); return end
       if #detected > limit then I.l_print("spell_target_limit", limit); return end
       local function selected(targets)
-        if shape == "chain" then
-          for index = 2, #targets do
-            local previous, position = positions[key(targets[index - 1])], positions[key(targets[index])]
-            local distance = A.target_distance(previous, position)
-            if A.different_target_space(previous, position) or distance and distance > targeting.jump then
-              I.l_print("spell_chain_jump_invalid"); return
-            end
+        for index = 2, #targets do
+          local distance, elsewhere = between(targets[index - 1], targets[index])
+          if elsewhere or distance and distance > targeting.jump then
+            I.l_print("spell_chain_jump_invalid"); return
           end
         end
         confirm(targets, center)
       end
       local manual = missing and #possible > #detected
       UI.OpenSpellTargetPicker(L(manual and "spell_target_manual" or "spell_target_confirm_list"), manual and possible or detected,
-        selected, 1, nil, { maximum = limit, preset = detected, locked = not manual, first = shape == "chain" and center })
-    end)
+        selected, 1, nil, { maximum = limit, preset = detected, locked = not manual, first = center })
+    end, shape == "cone" or shape == "line", center)
   end
 
   if shape == "chain" or shape == "circle" and targeting.center == "target" then

@@ -1,8 +1,8 @@
 local Core = _G.EasySanaluneCore or {}
 _G.EasySanaluneCore = Core
 
-Core.VERSION = GetAddOnMetadata and GetAddOnMetadata("EasySanalune", "Version") or "3.0.8"
-Core.NETWORK_VERSION = 32
+Core.VERSION = GetAddOnMetadata and GetAddOnMetadata("EasySanalune", "Version") or "3.0.9"
+Core.NETWORK_VERSION = 33
 
 Core.Text = Core.Text or {}
 local Text = Core.Text

@@ -5,6 +5,11 @@ local I, S, A, D = UI._internals, Core.Spells, Core.SpellActions, Core.Damage
 local L = _G.EasySanaluneLocale.get
 local R = { serial = 0, jobs = {}, inbox = {}, completed = {}, fragments = {} }
 local rangePending
+local positionRequests, positionSerial, lastPositionQuery = {}, 0, nil
+local function current_combat_mj(sender)
+  local combat = UI.GetCombatState()
+  return combat.active and UI.SpellSamePlayer(sender, combat.startedBy)
+end
 local function peaceful_id(id)
   if id then return id:match("^ss(%d+)%-(%d+)%-([%w]+)$") end
 end
@@ -71,13 +76,13 @@ local function mob_unit(mob, mobs, expectedGuid)
   end
 end
 
-function UI.CheckSpellRange(spell, target, casterMob, quiet, positions)
+function UI.CheckSpellRange(spell, target, casterMob, quiet, positions, relocated)
   local percent = UI.GetSpellRangePercent(spell.range)
   if not percent or not target then return true end
   local mobs = UI.GetSpellMobRoster() or {}
   local mob = target.kind == "mob" and mobs[tonumber(target.id)]
   if casterMob and mob == casterMob then return true end
-  local source = casterMob and mob_unit(casterMob, mobs) or not casterMob and "player" or nil
+  local source = (relocated or not casterMob) and "player" or mob_unit(casterMob, mobs)
   local unit = target.kind == "mob" and mob_unit(mob, mobs, target.npcUnitGuid)
     or target.kind == "player" and (UI.GetCombatState().active and UI.SpellGroupUnit(target.name) or UI.SpellPeacefulUnit(target.name))
   if target.kind == "player" and UnitGUID(unit or "") ~= target.id then unit = nil end
@@ -87,9 +92,12 @@ function UI.CheckSpellRange(spell, target, casterMob, quiet, positions)
     local first, second = UI.GetMovementWorldPosition(source), UI.GetMovementWorldPosition(unit)
     distance = Core.Movement.marker_distance(first, second)
     if not distance and positions then
-      distance = Core.Movement.marker_distance(positions[UnitGUID(source)], positions[UnitGUID(unit)])
+      local measuredSource, measuredTarget = positions[UnitGUID(source)], positions[UnitGUID(unit)]
+      distance = Core.Movement.marker_distance(measuredSource, measuredTarget)
+        or Core.Movement.marker_distance(first, measuredTarget)
+        or Core.Movement.marker_distance(measuredSource, second)
     end
-    if not distance and (not first or not second) and not casterMob and type(UnitDistanceSquared) == "function" then
+    if not distance and (not first or not second) and source == "player" and type(UnitDistanceSquared) == "function" then
       local square, checked = UnitDistanceSquared(unit)
       if checked and type(square) == "number" and square >= 0 and square < math.huge then distance = math.sqrt(square) end
     end
@@ -112,29 +120,134 @@ end
 local function gps_position(lines)
   local position = { space = "epsilon" }
   for _, line in ipairs(lines or {}) do
-    local plain = line:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
-    position.map = position.map or tonumber(plain:match("Map:%s*(%d+)"))
-    position.phase = position.phase or plain:match("Phase:%s*(%d+)")
-    for _, axis in ipairs({ "x", "y", "z" }) do
-      position[axis] = position[axis] or tonumber(plain:match("%f[%a]" .. axis:upper() .. ":%s*([%+%-]?%d+%.?%d*)"))
+    local plain = line:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):lower()
+    position.map = position.map or tonumber(plain:match("%f[%a]map:%s*(%d+)"))
+    position.phase = position.phase or plain:match("%f[%a]phase:%s*(%d+)") or plain:match("%f[%a]phase id:%s*(%d+)")
+    for _, axis in ipairs({ "x", "y", "z", "o" }) do
+      position[axis] = position[axis] or tonumber(plain:match("%f[%a]" .. axis .. ":%s*([%+%-]?%d+%.?%d*)"))
     end
+    position.o = position.o or tonumber(plain:match("%f[%a]orientation:%s*([%+%-]?%d+%.?%d*)"))
   end
   if position.map and position.x and position.y and position.z then return position end
 end
 
-local function request_position(unit, callback)
-  local guid = UnitGUID(unit)
-  if not guid then return false end
-  local npc = Core.MJ.npc_unit_guid(guid)
-  local name = not npc and UnitName(unit)
-  if npc and unit ~= "target" or not npc and (not name or name:find("[%s|]")) then return false end
-  return UI.SendEpsilonCommand(npc and "gps" or "gps " .. name, function(ok, lines)
-    callback(ok and UnitGUID(unit) == guid and gps_position(lines) or nil)
-  end)
+local function confirmed_gps_position(unit, position, phase)
+  if not position then return nil end
+  if position.phase and phase and position.phase ~= tostring(phase) then return nil, "spell_measure_phase" end
+  if not UnitIsUnit(unit, "player") and not Core.MJ.npc_unit_guid(UnitGUID(unit)) then
+    if not (position.phase and phase) and not (UnitIsVisible and UnitIsVisible(unit) and UnitInPhase and UnitInPhase(unit) == true) then
+      return nil, "spell_measure_phase"
+    end
+  end
+  position.phase = phase and tostring(phase) or position.phase
+  return position
 end
 
--- UnitPosition peut ignorer les PNJ. Interroger les deux positions dans le même repère Epsilon.
--- Le retour différé reprend le lancement uniquement si la phase et les unités sont toujours valides.
+local function sample_area_position(callback)
+  local position = UI.GetMovementWorldPosition("player", "epsilon")
+  if position then callback(position); return end
+  local function fallback()
+    callback(UI.GetMovementWorldPosition("player"))
+  end
+  -- Sans argument, .gps mesure la cible sélectionnée ou le joueur sans cible.
+  if UnitGUID("target") and not UnitIsUnit("target", "player") then fallback(); return end
+  if not UI.SendEpsilonCommand("gps", function(ok, lines)
+    if ok and (not UnitGUID("target") or UnitIsUnit("target", "player")) then
+      position = gps_position(lines)
+    end
+    if position then callback(position) else fallback() end
+  end) then fallback() end
+end
+
+local function append_position(fields, position)
+  fields[#fields + 1] = position.space
+  fields[#fields + 1] = position.map
+  fields[#fields + 1] = position.x
+  fields[#fields + 1] = position.y
+  fields[#fields + 1] = position.z
+  fields[#fields + 1] = position.phase or ""
+end
+
+local function read_position(f, start)
+  local space, phase = f[start], f[start + 5]
+  local map, x, y, z = tonumber(f[start + 1]), tonumber(f[start + 2]), tonumber(f[start + 3]), tonumber(f[start + 4])
+  local function finite(n) return n and n == n and math.abs(n) < math.huge end
+  if (space ~= "epsilon" and space ~= "unit") or not D.amount(map)
+      or not finite(x) or not finite(y) or not finite(z) or phase ~= "" and not phase:match("^%d+$") then return end
+  return { space = space, map = map, x = x, y = y, z = z, phase = phase ~= "" and phase or nil }
+end
+
+local function handle_area_position(message, channel, sender)
+  if channel ~= "WHISPER" or #message > 255 then return true end
+  local unit = UI.SpellGroupUnit(sender)
+  local f = unit and S.decode_fields(message)
+  if not f or (f[2] ~= "1" and f[2] ~= "2") or not f[3] or #f[3] > 28 or not f[3]:match("^%d+%-%d+$") then return true end
+  if f[1] == "SPELL_POSITION_QUERY" then
+    local phase = { combatId = f[4], round = tonumber(f[5]), side = f[6] }
+    if #f ~= 6 or not current_combat_mj(sender) or not UI.SpellPhaseMatches(phase)
+        or lastPositionQuery and lastPositionQuery == f[3] then return true end
+    lastPositionQuery = f[3]
+    sample_area_position(function(position)
+      if not UI.SpellPhaseMatches(phase) or not current_combat_mj(sender) then return end
+      local reply = { "SPELL_POSITION_REPLY", f[2], f[3] }
+      if position then
+        append_position(reply, position)
+        if f[2] == "2" and position.space == "epsilon" then
+          local native = UI.GetMovementWorldPosition("player")
+          if native then append_position(reply, native) end
+        end
+      end
+      UI.SendSpellPacket(S.encode_fields(reply), sender)
+    end)
+  elseif f[1] == "SPELL_POSITION_REPLY" then
+    local request = positionRequests[f[3]]
+    if not request or request.guid ~= UnitGUID(unit) or not UI.SpellPhaseMatches(request.phase) then return true end
+    if #f ~= 3 and #f ~= 9 and not (#f == 15 and f[2] == "2" and request.bothFrames) then return true end
+    local first, second = #f >= 9 and read_position(f, 4), #f == 15 and read_position(f, 10)
+    if #f == 15 and (not first or not second or first.space == second.space) or #f == 9 and not first then
+      positionRequests[f[3]] = nil
+      request.callback(nil, nil, "spell_measure_invalid")
+      return true
+    end
+    positionRequests[f[3]] = nil
+    request.callback(first or nil, second or nil, first and "spell_measure_received" or "spell_measure_empty")
+  end
+  return true
+end
+
+local function request_position(unit, phase, callback, bothFrames)
+  local guid = UnitGUID(unit)
+  if Core.MJ.npc_unit_guid(guid) then
+    if unit ~= "target" then return false end
+    return UI.SendEpsilonCommand("gps", function(ok, lines)
+      callback(ok and UnitGUID(unit) == guid and gps_position(lines) or nil)
+    end)
+  end
+  if UnitIsUnit(unit, "player") then sample_area_position(callback); return true end
+  if not current_combat_mj(UnitName("player")) then return false end
+  local name = full_name(unit)
+  if not guid or not name then return false end
+  positionSerial = positionSerial + 1
+  local id = GetServerTime() .. "-" .. positionSerial
+  positionRequests[id] = { guid = guid, callback = callback, phase = phase, bothFrames = bothFrames }
+  local function send(version)
+    local packet = S.encode_fields({ "SPELL_POSITION_QUERY", version, id, phase.combatId, phase.round, phase.side })
+    return UI.SendSpellPacket(packet, name)
+  end
+  if not send(bothFrames and "2" or "1") then positionRequests[id] = nil; return false end
+  if bothFrames and positionRequests[id] then
+    C_Timer.After(1, function()
+      if positionRequests[id] and UI.SpellPhaseMatches(phase) then send("1") end
+    end)
+  end
+  C_Timer.After(6, function()
+    if positionRequests[id] then positionRequests[id] = nil; callback(nil, nil, "spell_measure_no_reply") end
+  end)
+  return true
+end
+
+-- Le GPS d’un sort de mob part de la position du MJ après sa téléportation au PNJ.
+-- La portée continue de dépendre du déplacement et des effets du mob.
 function UI.CheckSpellRanges(spell, targets, casterMob, onMeasured, quiet)
   if not spell.range then return true end
   if rangePending then if not quiet then I.l_print("spell_follow_busy") end; return false end
@@ -144,20 +257,48 @@ function UI.CheckSpellRanges(spell, targets, casterMob, onMeasured, quiet)
   local epsilonPhase = C_Epsilon and C_Epsilon.GetPhaseId and C_Epsilon.GetPhaseId()
   local positions, units = {}, {}
   local started = GetTime()
+  local relocated, release
   local function measured(ok)
     rangePending = nil
+    if release then release() end
     onMeasured(ok)
+  end
+  local function valid()
+    if not UI.SpellPhaseMatches(phase) or epsilonPhase and C_Epsilon.GetPhaseId() ~= epsilonPhase then return false end
+    for token, expected in pairs(units) do
+      if UnitGUID(token) ~= expected then return false end
+    end
+    return true
   end
   local function report(target, reason)
     if quiet then return end
-    I.l_print(reason == "outside" and "spell_range_outside" or "spell_range_unknown",
-      I.escape_chat_message(target.name), UI.GetSpellRangeLabel(spell.range))
+    if reason == "outside" or reason == "unknown" then
+      I.l_print(reason == "outside" and "spell_range_outside" or "spell_range_unknown",
+        I.escape_chat_message(target.name), UI.GetSpellRangeLabel(spell.range))
+    else
+      I.l_print(reason, I.escape_chat_message(casterMob and casterMob.name))
+    end
   end
   local function check()
     for _, target in ipairs(targets) do
-      local ok, reason, source, unit = UI.CheckSpellRange(spell, target, casterMob, true, positions)
+      local ok, reason, source, unit = UI.CheckSpellRange(spell, target, casterMob, true, positions, relocated)
       if not ok then
-        if reason ~= "unknown" or not source or not unit or not onMeasured then report(target, reason); return false end
+        if reason ~= "unknown" or not unit or not onMeasured then report(target, reason); return false end
+        if casterMob and not relocated then
+          units[unit] = UnitGUID(unit)
+          rangePending = true
+          local preparing, failure = UI.PrepareMobSpellGPS(casterMob, source, valid, function(arrived, cleanup)
+            if not arrived then report(target, cleanup); measured(false); return end
+            relocated, release, started = true, cleanup, GetTime()
+            local result = check()
+            if result ~= nil then measured(result) end
+          end)
+          if preparing then return nil end
+          rangePending = nil
+          report(target, failure or "unknown")
+          return false
+        end
+        if not source then report(target, reason); return false end
         local missing
         for _, token in ipairs({ source, unit }) do
           local guid = UnitGUID(token)
@@ -167,27 +308,21 @@ function UI.CheckSpellRanges(spell, targets, casterMob, onMeasured, quiet)
         end
         if not missing then report(target, reason); return false end
         local guid = units[missing]
-        if not request_position(missing, function(position)
-          if GetTime() - started > 4 or not UI.SpellPhaseMatches(phase)
-              or epsilonPhase and C_Epsilon.GetPhaseId() ~= epsilonPhase then report(target, "unknown"); measured(false); return end
-          for token, expected in pairs(units) do
-            if UnitGUID(token) ~= expected then
-              if not quiet then I.l_print("spell_target_changed") end
-              measured(false)
-              return
-            end
-          end
-          -- Un joueur joignable par nom peut être dans une autre phase de la même carte.
-          if not position or missing ~= "player" and not Core.MJ.npc_unit_guid(guid)
-              and not (epsilonPhase and position.phase == tostring(epsilonPhase)) then
-            report(target, "unknown"); measured(false); return
-          end
-          position.phase = epsilonPhase and tostring(epsilonPhase) or position.phase
+        rangePending = true
+        local function received(position)
+          if not valid() then report(target, "spell_target_changed"); measured(false); return end
+          if GetTime() - started > 6 then report(target, "unknown"); measured(false); return end
+          position = confirmed_gps_position(missing, position, epsilonPhase)
+          if not position then report(target, "unknown"); measured(false); return end
           positions[guid] = position
           local result = check()
           if result ~= nil then measured(result) end
-        end) then report(target, reason); return false end
-        rangePending = true
+        end
+        if not request_position(missing, phase, received) then
+          rangePending = nil
+          report(target, reason)
+          return false
+        end
         return nil
       end
     end
@@ -250,11 +385,15 @@ end
 
 function UI.GetConfiguredSpellCandidates(targeting, caster, casterMob)
   local filter = targeting.filter
+  local area = A.is_area(targeting)
+  local mj = area and UI.GetCombatState().startedBy
   local allies = filter == "allies" or filter == "allies_self" or filter == "everyone"
   local enemies = filter == "enemies" or filter == "everyone"
   local self = filter == "self" or filter == "allies_self" or filter == "everyone"
   local result, seen = {}, {}
   local function add(target, own, allied)
+    if area and (own or target.kind == "player" and mj and UI.SpellSamePlayer(target.name, mj)
+        or casterMob and target.npcUnitGuid and target.npcUnitGuid == casterMob.npc_unit_guid) then return end
     local unit = target.kind == "player" and spell_player_unit(target.name)
     if unit and not UnitIsUnit(unit, "player") and type(UnitInPhase) == "function" and UnitInPhase(unit) == false then return end
     local key = target.npcUnitGuid or target_key(target)
@@ -320,23 +459,25 @@ end
 
 -- Relever les positions dans un seul repère. Une unité sans position exploitable
 -- reste seulement disponible pour le ciblage manuel.
-function UI.MeasureConfiguredSpellTargets(candidates, casterMob, callback)
+function UI.MeasureConfiguredSpellTargets(candidates, casterMob, callback, directional, center, release)
   local combat = UI.GetCombatState()
   local phase = { combatId = tostring(combat.combatId or ""), round = combat.round, side = combat.side,
     peaceful = not combat.active, epoch = UI.GetPeacefulSpellEpoch() }
   local mobs = UI.GetSpellMobRoster() or {}
-  local units, coordinates, gpsUnits, seen = {}, {}, {}, {}
+  local units, coordinates, seen = {}, {}, {}
   local function register(unit)
     local guid = unit and UnitGUID(unit)
-    if not guid or type(UnitInPhase) == "function" and not UnitIsUnit(unit, "player") and UnitInPhase(unit) == false then return end
+    if not guid then return end
+    if not Core.MJ.npc_unit_guid(guid) and type(UnitInPhase) == "function"
+        and not UnitIsUnit(unit, "player") and UnitInPhase(unit) == false then return end
     if not seen[guid] then
       seen[guid] = unit
       coordinates[guid] = UI.GetMovementWorldPosition(unit)
-      if unit == "target" and Core.MJ.npc_unit_guid(guid) then gpsUnits[#gpsUnits + 1] = guid end
     end
     return guid
   end
-  local casterUnit = casterMob and mob_unit(casterMob, mobs) or not casterMob and "player"
+  local npcUnit = casterMob and mob_unit(casterMob, mobs)
+  local casterUnit = (not casterMob or release) and "player" or npcUnit
   local source = register(casterUnit)
   for _, target in ipairs(candidates) do
     local unit = target.kind == "player" and spell_player_unit(target.name)
@@ -344,47 +485,102 @@ function UI.MeasureConfiguredSpellTargets(candidates, casterMob, callback)
     if target.kind ~= "player" or unit and UnitGUID(unit) == target.id then units[target_key(target)] = register(unit) end
   end
   local epsilonPhase = C_Epsilon and C_Epsilon.GetPhaseId and C_Epsilon.GetPhaseId()
-  local facing = not casterMob and type(GetPlayerFacing) == "function" and GetPlayerFacing() or nil
+  local facing = casterUnit == "player" and type(GetPlayerFacing) == "function" and GetPlayerFacing() or nil
+  -- Après téléportation, le MJ donne le point de départ. Le PNJ ciblé peut fournir son orientation réelle.
+  local facingSource = directional and release and npcUnit == "target" and register(npcUnit)
+  local origin = center and units[target_key(center)] or not center and source
+  local replies = {}
+  local needsPositions = not coordinates[origin]
+  for _, guid in pairs(units) do
+    if not coordinates[guid] then needsPositions = true; break end
+  end
+  local function phase_unchanged()
+    return UI.SpellPhaseMatches(phase) and (not epsilonPhase or C_Epsilon.GetPhaseId() == epsilonPhase)
+  end
   local function valid()
-    if not UI.SpellPhaseMatches(phase) or epsilonPhase and C_Epsilon.GetPhaseId() ~= epsilonPhase then return false end
+    if not phase_unchanged() then return false end
     for guid, unit in pairs(seen) do if UnitGUID(unit) ~= guid then return false end end
     return true
   end
   local function finish(gps)
+    if release then release() end
     if not valid() then I.l_print("spell_target_changed"); return end
-    local positions = {}
-    for key, guid in pairs(units) do positions[key] = gps[guid] or coordinates[guid] end
-    callback(positions, source and (gps[source] or coordinates[source]), facing)
+    local positions, fallback, distances = {}, {}, {}
+    for key, guid in pairs(units) do
+      positions[key], fallback[key] = coordinates[guid], gps[guid]
+      if not center and casterUnit == "player" and type(UnitDistanceSquared) == "function"
+          and key:sub(1, 7) == "player:" then
+        local square, checked = UnitDistanceSquared(seen[guid])
+        if checked and type(square) == "number" and square >= 0 and square < math.huge then
+          distances[key] = math.sqrt(square) * 0.9144
+        end
+      end
+    end
+    local orientation = gps[facingSource] and gps[facingSource].o or facing or (gps[source] and gps[source].o)
+    local reports = {}
+    for key, guid in pairs(units) do reports[key] = replies[guid] end
+    callback(positions, coordinates[source], orientation, {
+      positions = fallback, origin = gps[source] or gps[facingSource], facing = orientation,
+      distances = distances, replies = reports,
+    })
   end
-  -- .gps est documenté pour le PNJ sélectionné. Ne pas changer le ciblage pour mesurer les autres.
-  if #gpsUnits == 0 or not epsilonPhase then finish({}); return end
-  local gps, pending = {}, {}
-  for _, guid in ipairs(gpsUnits) do pending[#pending + 1] = guid end
+  if not needsPositions and (not directional or facing and not facingSource) then finish({}); return end
+  if casterMob and not release then
+    local preparing, reason = UI.PrepareMobSpellGPS(casterMob, casterUnit, phase_unchanged, function(arrived, cleanup)
+      if arrived then
+        UI.MeasureConfiguredSpellTargets(candidates, casterMob, callback, directional, center, cleanup)
+      else
+        I.l_print(cleanup, I.escape_chat_message(casterMob.name))
+        finish({})
+      end
+    end)
+    if not preparing then
+      if reason then I.l_print(reason, I.escape_chat_message(casterMob.name)) end
+      finish({})
+    end
+    return
+  end
+
+  -- Le MJ demande aux clients de relever leur propre position pour les zones de mobs.
+  local gps, pending, done = {}, {}, false
   for guid, unit in pairs(seen) do
-    if unit == "player" or unit ~= "target" and not Core.MJ.npc_unit_guid(guid) then pending[#pending + 1] = guid end
+    if (unit == "target" or not Core.MJ.npc_unit_guid(guid))
+        and (needsPositions or guid == facingSource or directional and not facing and guid == source) then
+      pending[#pending + 1] = guid
+    end
   end
-  local deadline = GetTime() + 4
-  local index, finished = 1, false
+  local remaining = #pending
   local function complete()
-    if finished then return end
-    finished = true
+    if done then return end
+    done = true
     finish(gps)
   end
-  local function measure()
-    if finished then return end
-    local guid = pending[index]
-    index = index + 1
-    if not guid or GetTime() >= deadline or not valid() then complete(); return end
-    if not request_position(seen[guid], function(position)
-      if position and (seen[guid] == "player" or position.phase) then
-        if seen[guid] == "player" then position.phase = tostring(epsilonPhase) end
-        gps[guid] = position
-      end
-      measure()
-    end) then measure() end
+  if remaining == 0 then complete(); return end
+  C_Timer.After(6, complete)
+  local function store_position(guid, unit, position)
+    local confirmed, reason = confirmed_gps_position(unit, position, epsilonPhase)
+    if not confirmed then return reason end
+    if confirmed.space == "unit" then
+      coordinates[guid] = coordinates[guid] or confirmed
+    else gps[guid] = confirmed end
   end
-  C_Timer.After(4, complete)
-  measure()
+  local function receive(guid, unit, position, otherPosition, status)
+    if done then return end
+    local firstError = store_position(guid, unit, position)
+    local secondError = store_position(guid, unit, otherPosition)
+    replies[guid] = firstError or secondError or status
+    remaining = remaining - 1
+    if remaining == 0 then complete() end
+  end
+  for _, guid in ipairs(pending) do
+    local unit = seen[guid]
+    local function onPosition(position, otherPosition, status)
+      receive(guid, unit, position, otherPosition, status)
+    end
+    if request_position(unit, phase, onPosition, true) then
+      replies[guid] = replies[guid] or "spell_measure_no_reply"
+    else onPosition() end
+  end
 end
 
 function UI.ValidateSpellTargets(spell, caster)
@@ -730,9 +926,15 @@ local function complete_roll(job, roll, bonus)
     local crit = defending and Effects.mob_crit(defending, "crit_def_success", defending.crit_def_success)
       or job.claim and job.claim.crit
     local failure = defending and defending.crit_def_failure_visual or job.claim and job.claim.failure
-    local hit, _, critical, defenseCritical = Core.Resolution.compute(
-      request.attackTotal, total, request.attackerCritOff, crit, request.attackerCritOffFailure, failure)
-    if request.doubleAction == "no_crit" then critical = 0 end
+    local hit, critical, defenseCritical
+    if request.fixedAttackDefense then
+      hit, critical, defenseCritical = total < job.defense.threshold, 0, 0
+    else
+      local _
+      hit, _, critical, defenseCritical = Core.Resolution.compute(
+        request.attackTotal, total, request.attackerCritOff, crit, request.attackerCritOffFailure, failure)
+      if request.doubleAction == "no_crit" then critical = 0 end
+    end
     local child = {}
     for key, value in pairs(request) do child[key] = value end
     child.preliminary, child.actionsResolved = nil, nil
@@ -833,6 +1035,7 @@ function UI.ResolveSpellActions(request, outcome, damage, effect, critCount, con
   local successful = outcome ~= "failure" and outcome ~= "critical_failure"
   local conversion, conversionKind, cost = S.compendium_conversion(spell)
   local action = A.normalize(not request.preliminary and spell.actions[outcome] or nil)
+  if request.fixedAttackDefense then action.defense = nil end
   local asterismDraw = not spell.targeting and spell.damageType == "support" and spell.targetMode == "asterism_draw"
   if asterismDraw and outcome == "critical_failure" then
     action.dispel, action.dispelCount, action.dispelSchool = "buff", 0, "magic"
@@ -891,7 +1094,8 @@ function UI.ResolveSpellActions(request, outcome, damage, effect, critCount, con
       casterPhysicalRank = mobCaster and D.control_threshold(mobCaster.damage_defenses, { "physique" }) or spell.casterPhysicalRank or 1,
       effect = text, time = GetTime(), combatId = peaceful and "" or tostring(combat.combatId or ""),
       round = peaceful and stamp or combat.round, side = peaceful and "ally" or combat.side,
-      defense = defense, optional = support, fixed = targetAction.defense ~= nil, castProfileId = castProfileId,
+      defense = defense, optional = support, fixed = targetAction.defense ~= nil or request.preliminary and request.fixedAttackDefense ~= nil,
+      castProfileId = castProfileId,
       preliminary = request.preliminary, autoHeal = spell.targeting and not peaceful and targetAction.heal ~= nil,
       mob = target.kind == "mob" and I.getState().mj_mobs[tonumber(target.id)] or nil, requestSource = request,
       canInterrupt = successful,
@@ -963,7 +1167,7 @@ function UI.ResolveSpellActions(request, outcome, damage, effect, critCount, con
   if request.vigilanceTarget then A.double_vigilance_durations(action) end
   local targets = request.configuredTarget and { request.configuredTarget }
     or request.vigilanceTarget and { request.vigilanceTarget } or spell.castTargets or {}
-  if not spell.targeting and not support and not mobCaster and not request.vigilanceTarget then
+  if not request.fixedAttackDefense and not spell.targeting and not support and not mobCaster and not request.vigilanceTarget then
     if not conversion and not A.has_target(action) then return end
     local id = tonumber(request.selectedMobId or request.mobId)
     local mob = id and I.getState().mj_mobs[id]
@@ -987,9 +1191,10 @@ function UI.ResolveSpellActions(request, outcome, damage, effect, critCount, con
   targets = available
   if #targets == 0 then return end
   if request.preliminary then
-    local defense = { stat = request.noDefenseAttack and "DODGE"
-      or (request.noDodgeAttack or spell.mentalAttack) and (spell.damageType == "physical" and "PHY_DEF" or "MAG_DEF") or "ANY",
-      threshold = math.max(1, math.min(1000000, request.attackTotal)) }
+    local fixed, areaDefense = request.fixedAttackDefense, A.area_defense(spell)
+    local stat = areaDefense or (fixed and fixed.stat) or (request.noDefenseAttack and "DODGE")
+      or (request.noDodgeAttack or spell.mentalAttack) and (spell.damageType == "physical" and "PHY_DEF" or "MAG_DEF") or "ANY"
+    local defense = { stat = stat, threshold = fixed and fixed.threshold or math.max(1, math.min(1000000, request.attackTotal)) }
     for _, target in ipairs(targets) do start_action(target, action, defense, "", nil, false) end
     if UI.ShowMJNotification then UI.ShowMJNotification() end
     refresh()
@@ -1000,6 +1205,8 @@ function UI.ResolveSpellActions(request, outcome, damage, effect, critCount, con
   if not conversion and not A.has_target(action) and not (support and not selfBarrier and effect ~= "") then return end
   local personal = not spell.targeting and support and A.is_personal(spell.targetMode)
   local defense = not personal and action.defense or nil
+  local areaDefense = A.area_defense(spell)
+  if defense and areaDefense then defense = { stat = areaDefense, threshold = defense.threshold } end
   if peaceful and defense and defense.stat == "ANY" then defense = { stat = "MAG_DEF", threshold = defense.threshold } end
   if support and not personal and not defense and (not peaceful or A.has_target(action) or action.rdb) then
     if not request.spellRoll then return end
@@ -1016,15 +1223,16 @@ function UI.ResolveSpellActions(request, outcome, damage, effect, critCount, con
 end
 
 function UI.ResolveConfiguredSpellAttack(request)
-  local spell, roll = request.spell, request.spellRoll.roll
+  local spell = request.spell
+  local fixed = A.fixed_attack_defense(spell)
   local kind = spell.damageType == "physical" and "ATK_PHY" or spell.damageType == "magic" and "ATK_MAG"
-  local attack = roll + (request.spellBonus or 0)
+  local attack = fixed and fixed.threshold or request.spellRoll.roll + (request.spellBonus or 0)
   local unit = not request.mobCaster and UI.SpellGroupUnit(request.sender)
   local source = request.mobCaster or unit and UI.GetStatusTarget and UI.GetStatusTarget(UnitGUID(unit))
-  if source and UI.AdjustStatusTotal then
+  if not fixed and source and UI.AdjustStatusTotal then
     attack = UI.AdjustStatusTotal(source, attack, { name = request.randName or spell.name, kind = kind, offensive = true })
   end
-  request.preliminary, request.attackTotal = true, attack
+  request.preliminary, request.attackTotal, request.fixedAttackDefense = true, attack, fixed
   UI.ResolveSpellActions(request, "success", nil, "", 0)
   UI.pendingMJRequests[request.id] = nil
 end
@@ -1127,6 +1335,7 @@ function UI.RollPlayerSpellSave(id, chosenKind)
   local record = R.inbox[id]
   if not can_choose(record) then return false end
   if busy() then I.l_print("spell_follow_busy"); return false end
+  if record.stat ~= "ANY" and chosenKind and chosenKind ~= record.stat then return false end
   local kind = record.stat == "ANY" and chosenKind or record.stat
   if kind == "ANY" or not A.valid_defense(kind) or UI.CanActorDefend and not UI.CanActorDefend(record.profileList, kind) then return false end
   if record.stat == "ANY" and kind ~= "DODGE" and kind ~= (record.sourceNature == "physical" and "PHY_DEF" or "MAG_DEF") then return false end
@@ -1167,7 +1376,7 @@ local function receive_offer(message, sender)
     local source = unit and UnitGUID(unit)
     if not source or not stamp or guid ~= source:gsub("%W", "") or math.abs(GetServerTime() - stamp) > 30
         or not UI.SpellPeacefulPhase({ stamp = stamp, epoch = unit == "player" and UI.GetPeacefulSpellEpoch() or nil }) then return end
-  elseif not id:match("^ss%d+%-%d+$") or not UI.SpellSamePlayer(sender, UI.GetSpellMJ()) then return end
+  elseif not id:match("^ss%d+%-%d+$") or not current_combat_mj(sender) then return end
   part, count = tonumber(part), tonumber(count)
   if #id > (peaceful and 60 or 40) or part < 1 or count > 120 or part > count or #chunk > 170 then return end
   local existing = R.inbox[id]
@@ -1192,7 +1401,9 @@ local function receive_offer(message, sender)
   local f = S.decode_fields(table.concat(batch.parts))
   if not f or (#f ~= 13 and #f ~= 14 and #f ~= 16 and #f ~= 17) or f[4] ~= UnitGUID("player") then return end
   local threshold = tonumber(f[11])
-  local action = A.deserialize(f[13], UI.GetAddonNetworkVersion(sender) < S.PERIODIC_ROLL_VERSION)
+  local peerVersion = UI.GetAddonNetworkVersion(sender)
+  local legacy = peerVersion > 0 and peerVersion < S.PERIODIC_ROLL_VERSION or peerVersion == 0 and #f < 16
+  local action = A.deserialize(f[13], legacy)
   if not action then return end
   if peaceful and (f[1] ~= "" or tonumber(f[2]) ~= stamp or f[3] ~= "ally"
       or f[6] ~= UnitGUID(unit)) then return end
@@ -1242,6 +1453,7 @@ local function receive_offer(message, sender)
 end
 
 function UI.HandleSpellActionMessage(message, channel, sender)
+  if message:sub(1, 15) == "SPELL_POSITION_" then return handle_area_position(message, channel, sender) end
   local offer = message:sub(1, 12) == "SPELL_OFFER|"
   if not offer and message:sub(1, 11) ~= "SPELL_SAVE_" then return false end
   if channel ~= "WHISPER" or #message > 255 or not UI.SpellPeacefulUnit(sender) then return true end
@@ -1258,7 +1470,7 @@ function UI.HandleSpellActionMessage(message, channel, sender)
     end
   elseif kind == "SPELL_SAVE_CANCEL" then
     local phase = { combatId = f[4], round = tonumber(f[5]), side = f[6] }
-    if #f ~= 6 or not UI.SpellSamePlayer(sender, UI.GetSpellMJ()) or not UI.SpellPhaseMatches(phase) then return true end
+    if #f ~= 6 or not current_combat_mj(sender) or not UI.SpellPhaseMatches(phase) then return true end
     record = record or phase
     record.mj, record.time, record.cancelled = sender, GetTime(), true
     R.inbox[id], R.fragments[id] = record, nil
@@ -1267,7 +1479,7 @@ function UI.HandleSpellActionMessage(message, channel, sender)
   elseif kind == "SPELL_SAVE_DONE" then
     if #f ~= 4 or (f[4] ~= "1" and f[4] ~= "0") or not record or not record.result or record.cancelled or not same_combat(record)
         or (record.peaceful and sender ~= record.mj
-          or not record.peaceful and (not UI.SpellSamePlayer(sender, record.mj) or not UI.SpellSamePlayer(sender, UI.GetSpellMJ()))) then return true end
+          or not record.peaceful and (not UI.SpellSamePlayer(sender, record.mj) or not current_combat_mj(sender))) then return true end
     if not record.confirmed then
       record.confirmed = true
       if f[4] == "0" and record.result.roll and record.sourceId:match("^mob:") and UI.RecordResourceDefense then

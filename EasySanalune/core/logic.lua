@@ -970,6 +970,7 @@ function Core.prepare_state(savedState, defaultState)
       end
 
       Core.MJ.normalize_mob(mob)
+      Core.MJ.register_mob_group(state, mob.category, mob.subcategory)
     end
   end
   if state.mj_active_mob_id == nil then

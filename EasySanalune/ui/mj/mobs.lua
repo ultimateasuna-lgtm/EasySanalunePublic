@@ -18,6 +18,203 @@ local function make_modal(name, key, width, height, level)
   return modal
 end
 
+
+local shareModal, exportModal
+
+local function show_mob_export(text)
+  if not exportModal then
+    local modal = make_modal("EasySanaluneMobExport", "mj_mob_export", 502, 242, 285)
+    modal.heading:SetText(L("mj_library_export"))
+    local hint = W.Label(modal, L("mj_library_export_hint"), 11)
+    hint:SetPoint("TOPLEFT", 14, -43)
+    hint:SetPoint("TOPRIGHT", -14, -43)
+    hint:SetHeight(32)
+    hint:SetWordWrap(true)
+    modal.box = W.MultiLineBox(modal, 474, 144, 0)
+    modal.box:SetPoint("TOPLEFT", 14, -80)
+    exportModal = modal
+  end
+  exportModal.box:SetText(text)
+  I.apply_modal_position(exportModal, "mj_mob_export")
+  exportModal:Show()
+  exportModal.box.editBox:SetFocus()
+  exportModal.box.editBox:HighlightText()
+end
+
+local function mob_share_payload(mobs)
+  if #mobs == 0 then I.l_print("mj_library_group_empty"); return nil end
+  local payload = MJ.encode_mob_share(mobs)
+  if not payload then I.l_print("mj_library_too_large") end
+  return payload
+end
+
+local function open_library_share(names, getMobs, initialScope, groupOnly)
+  if not shareModal then
+    local modal = make_modal("EasySanaluneMobShare", "mj_mob_share", 420, 272, 280)
+    modal.heading:SetText(L("mj_library_title"))
+    modal.scopes = {}
+    local function select_scope(scope)
+      modal.scope = scope
+      for key, button in pairs(modal.scopes) do W.Button(button, key == scope) end
+    end
+    modal.SelectScope = select_scope
+    for _, key in ipairs({ "mob", "subcategory", "category" }) do
+      local scope = key
+      local button = W.NewButton(modal, "", 392, function() select_scope(scope) end)
+      button.text:SetWordWrap(false)
+      modal.scopes[scope] = button
+    end
+    modal.recipientLabel = W.Label(modal, L("mj_library_recipient"), 11)
+    modal.recipient = I.getStdUi():SimpleEditBox(modal, 392, 24, "")
+    modal.recipient:SetPoint("TOPLEFT", modal.recipientLabel, "TOPLEFT", 0, -18)
+    W.EditBox(modal.recipient)
+    modal.recipient:SetMaxLetters(80)
+    local hint = W.Label(modal, L("mj_library_recipient_hint"), 11)
+    hint:SetPoint("TOPLEFT", modal.recipient, "BOTTOMLEFT", 0, -9)
+    hint:SetPoint("TOPRIGHT", modal.recipient, "BOTTOMRIGHT", 0, -9)
+    hint:SetHeight(36)
+    hint:SetWordWrap(true)
+    local function share(online)
+      if not I.getState().mj_enabled then return end
+      local mobs = modal.getMobs(modal.scope)
+      local payload = mob_share_payload(mobs)
+      if not payload then return end
+      if online then
+        if UI.SendMobLibrary(Core.Text.trim(modal.recipient:GetText()), payload, #mobs) then modal:Hide() end
+      else
+        modal:Hide()
+        show_mob_export(payload)
+      end
+    end
+    W.NewButton(modal, L("mj_library_send"), 132, function() share(true) end, true):SetPoint("BOTTOMRIGHT", -14, 14)
+    W.NewButton(modal, L("mj_library_export"), 132, function() share(false) end):SetPoint("BOTTOMLEFT", 14, 14)
+    shareModal = modal
+  end
+  shareModal.getMobs = getMobs
+  local offset = 38
+  for _, scope in ipairs({ "mob", "subcategory", "category" }) do
+    local button = shareModal.scopes[scope]
+    local shown = not groupOnly or scope == initialScope
+    button:SetShown(shown)
+    if shown then
+      local count = #getMobs(scope)
+      button:SetText(count > 0 and I.escape_chat_message(L("mj_library_scope_" .. scope, names[scope], count))
+        or L("mj_library_no_" .. scope))
+      button:SetEnabled(count > 0 and not groupOnly)
+      button:ClearAllPoints()
+      button:SetPoint("TOPLEFT", 14, -offset)
+      offset = offset + 29
+    end
+  end
+  shareModal.recipientLabel:ClearAllPoints()
+  shareModal.recipientLabel:SetPoint("TOPLEFT", 14, -offset - 8)
+  shareModal:SetHeight(offset + 147)
+  shareModal.SelectScope(initialScope)
+  shareModal.recipient:SetText("")
+  I.apply_modal_position(shareModal, "mj_mob_share")
+  shareModal:Show()
+end
+
+function UI.OpenMobLibraryShare(id)
+  local mob = get_mob(id)
+  if not mob then I.l_print("mj_no_mob_selected"); return end
+  open_library_share({ mob = mob.name, category = mob.category, subcategory = mob.subcategory }, function(scope)
+    local state = I.getState()
+    if state.mj_mobs[id] ~= mob then return {} end
+    return MJ.mob_share_selection(state.mj_mobs, id, scope)
+  end, "mob")
+end
+
+function UI.OpenMobGroupShare(category, subcategory, export)
+  local function getMobs()
+    return MJ.mob_group_selection(I.getState().mj_mobs, category, subcategory)
+  end
+  if export then
+    local payload = mob_share_payload(getMobs())
+    if not payload then return false end
+    show_mob_export(payload)
+  else
+    if #getMobs() == 0 then I.l_print("mj_library_group_empty"); return false end
+    local scope = subcategory and "subcategory" or "category"
+    open_library_share({ [scope] = subcategory or category }, getMobs, scope, true)
+  end
+  return true
+end
+
+function UI.PromptMobLibrary(sender, count, callback)
+  local key = "EASYSANALUNE_MOB_SHARE"
+  if not StaticPopupDialogs[key] then
+    StaticPopupDialogs[key] = {
+      text = L("mj_library_offer"), button1 = L("common_import"), button2 = L("common_cancel"),
+      OnAccept = function(_, done) done(true) end, OnCancel = function(_, done) done(false) end,
+    }
+  end
+  return W.ShowConfirmation(key, I.escape_chat_message(sender), count, callback)
+end
+
+local groupEditor
+
+function UI.OpenMobGroupEditor(parent, confirm, currentName, remove, share)
+  if not groupEditor then
+    local modal = make_modal("EasySanaluneMobGroupEditor", "mj_mob_group_editor", 386, 134, 280)
+    local input = I.getStdUi():SimpleEditBox(modal, 358, 24, "")
+    input:SetPoint("TOPLEFT", 14, -43)
+    if input.SetMaxBytes then input:SetMaxBytes(MJ.MAX_CATEGORY_BYTES) end
+    W.EditBox(input)
+    modal.input = input
+    local function save()
+      local name = MJ.mob_category(input:GetText())
+      if not name then I.l_print("mj_mob_group_name_required"); return end
+      if modal.confirm(name) then modal:Hide() end
+    end
+    input:SetScript("OnEnterPressed", save)
+    modal.save = W.NewButton(modal, L("common_save"), 122, save, true)
+    modal.save:SetPoint("BOTTOMRIGHT", -14, 14)
+    modal.removeButton = W.NewButton(modal, L("common_delete"), 122, function()
+      local key = "EASYSANALUNE_MOB_GROUP_DELETE"
+      StaticPopupDialogs[key] = StaticPopupDialogs[key] or {
+        text = "%s", button1 = L("common_delete"), button2 = L("common_cancel"),
+        OnAccept = function(_, done) done() end,
+      }
+      local deleteGroup = modal.removeGroup
+      W.ShowConfirmation(key, modal.deleteText, nil, function()
+        if deleteGroup() and modal.removeGroup == deleteGroup then modal:Hide() end
+      end)
+    end)
+    modal.removeButton:SetPoint("BOTTOMLEFT", 14, 14)
+    modal.shareButton = W.NewButton(modal, L("mj_library_share"), 122, function()
+      if modal.share(false) then modal:Hide() end
+    end)
+    modal.shareButton:SetPoint("TOPLEFT", 14, -79)
+    modal.exportButton = W.NewButton(modal, L("mj_library_export"), 122, function()
+      if modal.share(true) then modal:Hide() end
+    end)
+    modal.exportButton:SetPoint("TOPRIGHT", -14, -79)
+    groupEditor = modal
+  end
+  groupEditor.confirm = confirm
+  groupEditor.removeGroup = remove
+  groupEditor.share = share
+  groupEditor.removeButton:SetShown(remove ~= nil)
+  groupEditor.shareButton:SetShown(share ~= nil)
+  groupEditor.exportButton:SetShown(share ~= nil)
+  groupEditor:SetHeight(share and 168 or 134)
+  groupEditor.save:SetText(L(currentName and "mj_mob_group_rename" or "common_save"))
+  if currentName then
+    groupEditor.heading:SetText(I.escape_chat_message(L("mj_mob_group_edit", currentName)))
+    groupEditor.deleteText = I.escape_chat_message(L(parent and "mj_mob_subcategory_delete_confirm"
+      or "mj_mob_category_delete_confirm", currentName, parent))
+  else
+    groupEditor.heading:SetText(parent and I.escape_chat_message(L("mj_mob_new_subcategory_title", parent))
+      or L("modal_new_section_title"))
+  end
+  groupEditor.input:SetText(currentName or "")
+  I.apply_modal_position(groupEditor, "mj_mob_group_editor")
+  groupEditor:Show()
+  groupEditor.input:SetFocus()
+  groupEditor.input:HighlightText()
+end
+
 local function mob_label(mob)
   local text = L("mj_mob_target_label", mob.name, mob.hit_points, mob.max_hit_points)
   if UI.IsActorUnconscious and UI.IsActorUnconscious(mob) then text = text .. " · " .. L("vitality_unconscious") end
@@ -75,6 +272,25 @@ local function choose(title, choices, onSelect, empty, onEmpty)
   picker.content:SetHeight(math.max(40, #choices * 32))
   picker.scroll.scrollBar:SetValue(0)
   picker:Show()
+end
+
+function UI.OpenMobCategoryPicker(onSelect)
+  local state = I.getState()
+  local choices = { { label = L("mj_mob_uncategorized"), category = "", subcategory = "" } }
+  local category, subcategory
+  for _, entry in ipairs(MJ.mob_catalog(state.mj_mobs, state.mj_mob_categories, state.mj_mob_group_order)) do
+    if entry.category ~= "" then
+      if category ~= entry.category then
+        category, subcategory = entry.category, ""
+        choices[#choices + 1] = { label = category, category = category, subcategory = "" }
+      end
+      if subcategory ~= entry.subcategory then
+        subcategory = entry.subcategory
+        choices[#choices + 1] = { label = category .. " › " .. subcategory, category = category, subcategory = subcategory }
+      end
+    end
+  end
+  choose(L("mj_mob_choose_category"), choices, onSelect)
 end
 
 local function mob_choices()
@@ -187,20 +403,20 @@ end
 
 local function cast_spell(id, mob, spell)
   if spell.id == S.STAND_SPELL_ID then UI.CastStandBuiltin(id); return end
-  local function cast(target)
+  local function cast(target, rangeChecked)
     if get_mob(id) ~= mob or target and target.kind == "mob" and get_mob(tonumber(target.id)) ~= target.mob then
       I.l_print("spell_target_changed")
       return
     end
-    if S.compendium_conversion(spell) then UI.CastMobSpell(id, spell, target); return end
+    if S.compendium_conversion(spell) then UI.CastMobSpell(id, spell, target, nil, rangeChecked); return end
     for _, current in ipairs(mob.spells) do
-      if current == spell then UI.CastMobSpell(id, spell, target); return end
+      if current == spell then UI.CastMobSpell(id, spell, target, nil, rangeChecked); return end
     end
     I.l_print("spell_target_changed")
   end
   if spell.targeting then
     UI.ChooseConfiguredSpellTargets(S.normalize(spell), UnitName("player"), mob, function(targets, center)
-      cast({ targets = targets, center = center })
+      cast({ targets = targets, center = center }, true)
     end)
     return
   end

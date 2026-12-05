@@ -322,13 +322,14 @@ do
       if not context.canRoll() then return end
       context.onLaunch = function()
         if not movementRuntime.tracking then return end
-        movementRuntime.spellRoll = { low = low, high = high, at = GetTime() }
+        if not context.noRoll then movementRuntime.spellRoll = { low = low, high = high, at = GetTime() } end
         if spendsAction and not movementRuntime.firstAttack then
           movementRuntime.firstAttack, movementRuntime.attackCost = true, not close
           UI.RefreshMovementBudget()
         end
       end
-      if UI.RollWithStatuses then UI.RollWithStatuses(low, high, context)
+      if context.noRoll then context.onLaunch()
+      elseif UI.RollWithStatuses then UI.RollWithStatuses(low, high, context)
       else context.onLaunch(); RandomRoll(low, high) end
     end
     if movementRuntime.tracking and spendsAction and not movementRuntime.firstAttack and targets then

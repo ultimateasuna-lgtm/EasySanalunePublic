@@ -239,8 +239,6 @@ function UI.CreateMJCombatPanel(parent, historyText)
                     text = text .. (exceeded and (" " .. UI.Theme:TextCode("MOVEMENT_DANGER") .. L("mj_combat_movement_exceeded") .. "|r")
                         or string.format(L("mj_combat_movement_suffix"), remaining or 0))
                 end
-                local info = UI.movementMarkers and UI.movementMarkers.info[I.normalize_player_name_key(player.name)]
-                if info then text = text .. string.format(L("marker_player_speed_suffix"), info.speed) end
             end
             lines[#lines + 1] = text
         end

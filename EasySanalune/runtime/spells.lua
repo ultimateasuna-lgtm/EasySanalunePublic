@@ -257,6 +257,7 @@ function UI.SendSpellRequest(requestId, requestMessage, data, onAccepted, bonusA
 end
 
 function UI.HandleSpellMessage(message, channel, sender)
+  if UI.HandleMobLibraryMessage and UI.HandleMobLibraryMessage(message, channel, sender) then return true end
   if UI.HandleDoubleActionResult and UI.HandleDoubleActionResult(message, channel, sender) then return true end
   if UI.HandleVigilanceMessage and UI.HandleVigilanceMessage(message, channel, sender) then return true end
   if UI.HandleLevelInterventionMessage and UI.HandleLevelInterventionMessage(message, channel, sender) then return true end
@@ -366,12 +367,17 @@ function UI.HandleSpellMessage(message, channel, sender)
   local accepted = UI.pendingMJRequests[request.requestId]
   if not accepted or not accepted.spell then return true end
   accepted.spellPhase = phase
+  local fixed = Core.SpellActions.fixed_attack_defense(spell)
+  if fixed and not spell.targeting then
+    spell.castTargets = { { kind = "mob", id = tostring(request.mobId), name = mob.name } }
+  end
   accepted.spellMobTargets = {}
   for _, target in ipairs(spell.castTargets or {}) do
     if target.kind == "mob" then accepted.spellMobTargets[target.id] = I.getState().mj_mobs[tonumber(target.id)] end
   end
   N.completed[cacheKey] = phase
   send("SPELL_ACK|1|" .. id, sender)
+  if fixed then UI.ResolveConfiguredSpellAttack(accepted) end
   return true
 end
 

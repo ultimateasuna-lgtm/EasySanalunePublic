@@ -365,7 +365,17 @@ function MJ.npc_unit_guid(value)
   return type(value) == "string" and #value <= 64 and value:match("^Creature%-%d+%-%d+%-%d+%-%d+%-%d+%-%x+$") or nil
 end
 
+MJ.MAX_CATEGORY_BYTES = 96
+
+function MJ.mob_category(value)
+  if type(value) ~= "string" then return nil end
+  local name = Core.Text.utf8_prefix(trim(value:gsub("%c", " ")), MJ.MAX_CATEGORY_BYTES)
+  return name ~= "" and name or nil
+end
+
 function MJ.normalize_mob(mob)
+  mob.category = MJ.mob_category(mob.category)
+  mob.subcategory = mob.category and MJ.mob_category(mob.subcategory) or nil
   mob.npc_guid = MJ.npc_guid(mob.npc_guid)
   mob.npc_unit_guid = mob.npc_guid and MJ.npc_unit_guid(mob.npc_unit_guid) or nil
   mob.npc_name = mob.npc_unit_guid and type(mob.npc_name) == "string" and mob.npc_name or nil
@@ -394,7 +404,7 @@ function MJ.duplicate_mob(state, id)
   for _, key in ipairs({ "name", "notes", "hit_points", "max_hit_points", "unconscious_at", "armor_type",
     "armor_heavy_penalty", "durability_current", "durability_max", "durability_infinite", "rda", "rda_crit",
     "crit_off_success", "crit_def_success", "crit_off_failure_visual", "crit_def_failure_visual",
-    "dodge_back_percent", "is_support", "support_text", "movement_speed" }) do
+    "dodge_back_percent", "is_support", "support_text", "movement_speed", "category", "subcategory" }) do
     copy[key] = source[key]
   end
   for key, value in pairs(source.rands or {}) do copy.rands[key] = value end
@@ -403,6 +413,308 @@ function MJ.duplicate_mob(state, id)
   local newId = MJ.next_mob_id(state)
   state.mj_mobs[newId] = copy
   return newId
+end
+
+function MJ.register_mob_group(state, category, subcategory)
+  category = MJ.mob_category(category)
+  if not category then return nil end
+  if type(state.mj_mob_categories) ~= "table" then state.mj_mob_categories = {} end
+  local groups = state.mj_mob_categories
+  if type(groups[category]) ~= "table" then groups[category] = {} end
+  subcategory = MJ.mob_category(subcategory)
+  if subcategory then groups[category][subcategory] = true end
+  return category, subcategory
+end
+
+local function group_name_less(a, b, ranks)
+  local aRank = type(ranks) == "table" and tonumber(ranks[a]) or math.huge
+  local bRank = type(ranks) == "table" and tonumber(ranks[b]) or math.huge
+  aRank, bRank = aRank == aRank and aRank or math.huge, bRank == bRank and bRank or math.huge
+  if aRank ~= bRank then return aRank < bRank end
+  return a < b
+end
+
+local function move_group_name(siblings, ranks, name, reference, after)
+  local names = {}
+  for sibling in pairs(siblings) do
+    if sibling ~= name and MJ.mob_category(sibling) == sibling then names[#names + 1] = sibling end
+  end
+  table.sort(names, function(a, b) return group_name_less(a, b, ranks) end)
+  local position = #names + 1
+  for index, sibling in ipairs(names) do
+    if sibling == reference then position = index + (after and 1 or 0); break end
+  end
+  table.insert(names, position, name)
+  local updated = {}
+  for index, sibling in ipairs(names) do updated[sibling] = index end
+  return updated
+end
+
+function MJ.move_mob_group(state, category, subcategory, destination, sibling, after)
+  local groups = state.mj_mob_categories
+  local source = type(groups) == "table" and groups[category]
+  local target = type(groups) == "table" and groups[destination]
+  if type(source) ~= "table" or type(target) ~= "table" then return false end
+  if not subcategory and (category == destination or sibling) then return false end
+  if subcategory and (not source[subcategory] or sibling and not target[sibling]
+      or category == destination and subcategory == sibling) then return false end
+  if subcategory and category ~= destination and target[subcategory] then return false, "mj_mob_group_exists" end
+
+  local order = state.mj_mob_group_order
+  if type(order) ~= "table" then order = {}; state.mj_mob_group_order = order end
+  if not subcategory then
+    order.categories = move_group_name(groups, order.categories, category, destination, after)
+    return true
+  end
+
+  if type(order.subcategories) ~= "table" then order.subcategories = {} end
+  local ranks = order.subcategories
+  ranks[destination] = move_group_name(target, ranks[destination], subcategory, sibling, after)
+  if category ~= destination then
+    source[subcategory], target[subcategory] = nil, true
+    if type(ranks[category]) == "table" then ranks[category][subcategory] = nil end
+    for _, mob in pairs(state.mj_mobs or {}) do
+      if mob.category == category and mob.subcategory == subcategory then mob.category = destination end
+    end
+  end
+  return true
+end
+
+local function rename_group_order(ranks, previous, newName)
+  if type(ranks) ~= "table" then return end
+  if newName then ranks[newName] = ranks[previous] end
+  ranks[previous] = nil
+end
+
+function MJ.change_mob_group(state, category, subcategory, newName)
+  local groups = state.mj_mob_categories
+  local children = type(groups) == "table" and groups[category]
+  if type(children) ~= "table" or subcategory and not children[subcategory] then return false end
+  if newName ~= nil then
+    newName = MJ.mob_category(newName)
+    if not newName then return false end
+    if newName == (subcategory or category) then return true end
+    local siblings = subcategory and children or groups
+    if siblings[newName] then return false, "mj_mob_group_exists" end
+  end
+
+  local order = state.mj_mob_group_order
+  if type(order) == "table" then
+    local childRanks = type(order.subcategories) == "table" and order.subcategories or nil
+    if subcategory then
+      rename_group_order(childRanks and childRanks[category], subcategory, newName)
+    else
+      rename_group_order(order.categories, category, newName)
+      rename_group_order(childRanks, category, newName)
+    end
+  end
+
+  if subcategory then
+    children[subcategory] = nil
+    if newName then children[newName] = true end
+  else
+    groups[category] = nil
+    if newName then groups[newName] = children end
+  end
+  for _, mob in pairs(state.mj_mobs or {}) do
+    if mob.category == category then
+      if subcategory then
+        if mob.subcategory == subcategory then mob.subcategory = newName end
+      else
+        mob.category = newName
+        if not newName then mob.subcategory = nil end
+      end
+    end
+  end
+  return true
+end
+
+function MJ.mob_catalog(mobs, groups, order)
+  local entries = {}
+  local categoryRanks = type(order) == "table" and order.categories
+  local childRanks = type(order) == "table" and type(order.subcategories) == "table" and order.subcategories
+  for category, subcategories in pairs(type(groups) == "table" and groups or {}) do
+    if type(subcategories) == "table" and MJ.mob_category(category) == category then
+      entries[#entries + 1] = { category = category, subcategory = "" }
+      for subcategory, saved in pairs(subcategories) do
+        if saved == true and MJ.mob_category(subcategory) == subcategory then
+          entries[#entries + 1] = { category = category, subcategory = subcategory }
+        end
+      end
+    end
+  end
+  for id, mob in pairs(mobs or {}) do
+    local category = MJ.mob_category(mob.category)
+    entries[#entries + 1] = {
+      id = id, category = category or "", subcategory = category and MJ.mob_category(mob.subcategory) or "",
+    }
+  end
+  table.sort(entries, function(a, b)
+    if a.category ~= b.category then
+      if a.category == "" then return false end
+      if b.category == "" then return true end
+      return group_name_less(a.category, b.category, categoryRanks)
+    end
+    if a.subcategory ~= b.subcategory then
+      if a.subcategory == "" then return true end
+      if b.subcategory == "" then return false end
+      return group_name_less(a.subcategory, b.subcategory, childRanks and childRanks[a.category])
+    end
+    return (tonumber(a.id) or 0) < (tonumber(b.id) or 0)
+  end)
+  return entries
+end
+
+function MJ.mob_group_selection(mobs, category, subcategory)
+  local selected = {}
+  if not category then return selected end
+  for _, entry in ipairs(MJ.mob_catalog(mobs)) do
+    if entry.category == category and (not subcategory or entry.subcategory == subcategory) then
+      selected[#selected + 1] = mobs[entry.id]
+    end
+  end
+  return selected
+end
+
+function MJ.mob_share_selection(mobs, id, scope)
+  local mob = mobs[id]
+  if not mob then return {} end
+  if scope == "mob" then return { mob } end
+  local category = MJ.mob_category(mob.category)
+  if scope == "category" then return MJ.mob_group_selection(mobs, category) end
+  local subcategory = MJ.mob_category(mob.subcategory)
+  if scope == "subcategory" and subcategory then return MJ.mob_group_selection(mobs, category, subcategory) end
+  return {}
+end
+
+-- Le lot transporte les réglages des fiches, sans les liens PNJ ni les effets de combat.
+MJ.MAX_SHARED_MOBS = 100
+MJ.MAX_MOB_SHARE_BYTES = 48000
+local SHARE_PREFIX = "EASYSANALUNE_MOBS_V1|"
+local mob_strings = { "name", "category", "subcategory", "notes", "armor_type", "support_text" }
+local mob_numbers = { "hit_points", "max_hit_points", "unconscious_at", "crit_off_success", "crit_def_success",
+  "crit_off_failure_visual", "crit_def_failure_visual", "dodge_back_percent", "movement_speed",
+  "durability_current", "durability_max", "rda", "rda_crit" }
+local mob_flags = { "armor_heavy_penalty", "durability_infinite", "is_support" }
+local rand_keys = { "PHY_DEF", "MAG_DEF", "DODGE", "ATK_PHY", "ATK_MAG" }
+local attack_keys = { "ATK_PHY", "ATK_MAG" }
+
+local function encode_mob(mob)
+  local S, D = Core.Spells, Core.Damage
+  local data = {}
+  for _, key in ipairs(mob_strings) do data[#data + 1] = mob[key] or "" end
+  for _, key in ipairs(mob_numbers) do data[#data + 1] = mob[key] or "" end
+  for _, key in ipairs(mob_flags) do data[#data + 1] = mob[key] == true and "1" or "0" end
+  for _, key in ipairs(rand_keys) do data[#data + 1] = mob.rands and mob.rands[key] or "1-100" end
+  for _, key in ipairs(attack_keys) do
+    local attack = MJ.normalize_attack(mob.attacks and mob.attacks[key], key)
+    data[#data + 1] = S.encode_fields({ attack.amount, D.encode_tags(attack.tags),
+      attack.pierceArmor and "1" or "0", attack.pierceBarrier and "1" or "0" })
+  end
+  local armor = mob.original_armor
+  data[#data + 1] = armor and S.encode_fields({ armor.armor_type, armor.durability_max or "",
+    armor.durability_infinite and "1" or "0", armor.armor_heavy_penalty and "1" or "0", armor.rda or 0, armor.rda_crit or 0 }) or ""
+  data[#data + 1] = D.encode_defenses(mob.damage_defenses) or ""
+  data[#data + 1] = Core.Support.serialize(mob.support_ranges) or ""
+  local spells, resources = {}, {}
+  for _, spell in ipairs(mob.spells or {}) do spells[#spells + 1] = S.serialize(spell) end
+  for _, resource in ipairs(mob.resources or {}) do resources[#resources + 1] = Core.Resources.encode(resource) end
+  data[#data + 1] = S.encode_fields(spells)
+  data[#data + 1] = S.encode_fields(resources)
+  return S.encode_fields(data)
+end
+
+local function bounded_number(value)
+  local n = tonumber(value)
+  if n and n == n and math.abs(n) <= 1000000 and n == math.floor(n) then return n end
+end
+
+local function decode_mob(text)
+  local S, D = Core.Spells, Core.Damage
+  local data, at = S.decode_fields(text), 1
+  if #data ~= #mob_strings + #mob_numbers + #mob_flags + #rand_keys + #attack_keys + 5 then return nil end
+  local mob = { rands = {}, attacks = {}, spells = {}, resources = {} }
+  for _, key in ipairs(mob_strings) do
+    local value = data[at]
+    if value:find("[%z\1-\8\11\12\14-\31\127]") or key ~= "notes" and value:find("%c") then return nil end
+    mob[key], at = value, at + 1
+  end
+  mob.name = trim(mob.name)
+  if mob.name == "" then return nil end
+  for _, key in ipairs(mob_numbers) do
+    local value = data[at]
+    mob[key], at = bounded_number(value), at + 1
+    if value ~= "" and mob[key] == nil then return nil end
+  end
+  for _, key in ipairs(mob_flags) do
+    if data[at] ~= "0" and data[at] ~= "1" then return nil end
+    mob[key], at = data[at] == "1", at + 1
+  end
+  for _, key in ipairs(rand_keys) do
+    if data[at]:find("%c") then return nil end
+    mob.rands[key], at = data[at], at + 1
+  end
+  for _, key in ipairs(attack_keys) do
+    local fields = S.decode_fields(data[at])
+    local amount, tags = D.amount(fields[1]), D.decode_tags(fields[2])
+    if #fields ~= 4 or not amount or not tags then return nil end
+    mob.attacks[key], at = { amount = amount, tags = tags, pierceArmor = fields[3] == "1", pierceBarrier = fields[4] == "1" }, at + 1
+  end
+  if data[at] ~= "" then
+    local armor = S.decode_fields(data[at])
+    if #armor ~= 6 then return nil end
+    mob.original_armor = { armor_type = armor[1], durability_max = bounded_number(armor[2]),
+      durability_infinite = armor[3] == "1", armor_heavy_penalty = armor[4] == "1",
+      rda = bounded_number(armor[5]), rda_crit = bounded_number(armor[6]) }
+  end
+  mob.damage_defenses = D.decode_defenses(data[at + 1])
+  mob.support_ranges = Core.Support.deserialize(data[at + 2])
+  if data[at + 1] ~= "" and not mob.damage_defenses or data[at + 2] ~= "" and not mob.support_ranges then return nil end
+  for index, list in ipairs({ { mob.spells, S.deserialize }, { mob.resources, Core.Resources.decode } }) do
+    local payload = data[at + 2 + index]
+    if payload ~= "" then
+      for _, field in ipairs(S.decode_fields(payload)) do
+        local entry = list[2](field)
+        if not entry then return nil end
+        list[1][#list[1] + 1] = entry
+      end
+    end
+  end
+  MJ.normalize_mob(mob)
+  return mob
+end
+
+function MJ.encode_mob_share(mobs)
+  if #mobs < 1 or #mobs > MJ.MAX_SHARED_MOBS then return nil end
+  local fields = {}
+  for _, mob in ipairs(mobs) do fields[#fields + 1] = encode_mob(mob) end
+  local payload = SHARE_PREFIX .. Core.Spells.encode_fields(fields)
+  if #payload <= MJ.MAX_MOB_SHARE_BYTES then return payload end
+end
+
+function MJ.is_mob_share(text)
+  return type(text) == "string" and text:sub(1, #SHARE_PREFIX) == SHARE_PREFIX
+end
+
+function MJ.decode_mob_share(payload, count)
+  if not MJ.is_mob_share(payload) or #payload > MJ.MAX_MOB_SHARE_BYTES then return nil end
+  local fields = Core.Spells.decode_fields(payload:sub(#SHARE_PREFIX + 1))
+  if #fields > MJ.MAX_SHARED_MOBS or count and #fields ~= count then return nil end
+  local mobs = {}
+  for index, field in ipairs(fields) do
+    mobs[index] = decode_mob(field)
+    if not mobs[index] then return nil end
+  end
+  return mobs
+end
+
+function MJ.add_shared_mobs(state, mobs)
+  local first = MJ.next_mob_id(state)
+  state.mj_mobs = state.mj_mobs or {}
+  for index, mob in ipairs(mobs) do
+    state.mj_mobs[first + index - 1] = mob
+    MJ.register_mob_group(state, mob.category, mob.subcategory)
+  end
 end
 
 function MJ.basic_attack(mob, key)

@@ -2,7 +2,7 @@
 local UI, Core = _G.EasySanaluneUI, _G.EasySanaluneCore
 local I, MJ, D = UI._internals, Core.MJ, Core.Damage
 local bindings, observed, queue = {}, {}, {}
-local current, combatId, loading
+local current, combatId, loading, spellMeasurement
 local spells = { 29659, 29660, 46151 }
 
 function UI.SendEpsilonCommand(text, callback)
@@ -26,13 +26,62 @@ local function info_guid(lines)
     local plain = line:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|H[^|]*|h", ""):gsub("|h", "")
     plain = plain:lower()
     local guid = MJ.npc_guid(plain:match("^%s*guid%s*:%s*%[?(%d+)%f[^%w]")
-      or plain:match("^%s*npc guid%s*:%s*%[?(%d+)%f[^%w]"))
+      or plain:match("^%s*npc guid%s*:%s*%[?(%d+)%f[^%w]")
+      or plain:match("^%s*selected npc:%s*guid%s*:%s*%[?(%d+)%f[^%w]")
+      or line:match("|H[Nn][Pp][Cc]_[Gg][Uu][Ii][Dd]:(%d+)|h"))
     if guid then
       if found and found ~= guid then return nil end
       found = guid
     end
   end
   return found
+end
+
+-- Les visuels et la portée ne doivent pas téléporter le MJ en même temps.
+function UI.PrepareMobSpellGPS(mob, unit, stillValid, callback)
+  local original = mob.npc_guid
+  local spawn = MJ.npc_guid(original)
+  local targetGuid = unit == "target" and MJ.npc_unit_guid(UnitGUID(unit))
+  if not spawn and not targetGuid then return false, "spell_mob_gps_link" end
+  if spellMeasurement or current and current.teleporting then return false, "spell_follow_busy" end
+
+  local request = {}
+  spellMeasurement = request
+  local function release()
+    if spellMeasurement == request then spellMeasurement = nil end
+  end
+  local function valid()
+    return spellMeasurement == request and mob.npc_guid == original and stillValid()
+  end
+  local function fail(reason)
+    release()
+    callback(false, reason)
+  end
+  local function teleport_to_spawn(guid)
+    if not valid() then fail("spell_target_changed"); return end
+    if not send("npc go " .. guid, function(ok)
+      if not ok then fail("spell_mob_gps_teleport"); return end
+      local deadline = GetTime() + 6
+      local function arrive()
+        if loading and GetTime() < deadline then C_Timer.After(0.25, arrive); return end
+        if loading then fail("spell_mob_gps_teleport"); return end
+        if not valid() then fail("spell_target_changed"); return end
+        callback(true, release)
+      end
+      C_Timer.After(0.75, arrive)
+    end) then fail("spell_mob_gps_teleport") end
+  end
+
+  if spawn then
+    teleport_to_spawn(spawn)
+  elseif not send("npc info", function(ok, lines)
+    if UnitGUID("target") ~= targetGuid then fail("spell_target_changed"); return end
+    local guid = ok and info_guid(lines)
+    if guid then teleport_to_spawn(guid) else fail("spell_mob_gps_link") end
+  end) then
+    fail("spell_mob_gps_teleport")
+  end
+  return true
 end
 
 function UI.IsMobNPCGuidUsed(id, guid)
@@ -122,14 +171,6 @@ local function acquire(job, deadline)
     return
   end
   local name = job.mob.npc_name or job.mob.name
-  if not job.targeted then
-    -- Le client Epsilon doit autoriser l'équivalent de /targetexact depuis Lua.
-    local target = TargetByName or TargetUnit
-    if type(target) == "function" then pcall(target, name, true) end
-    job.targeted = true
-    C_Timer.After(0.25, function() acquire(job, deadline) end)
-    return
-  end
   if not unit or UnitName("target") ~= name then
     C_Timer.After(0.25, function() acquire(job, deadline) end)
     return
@@ -156,6 +197,7 @@ end
 local function teleport(job)
   if not valid(job) then return end
   if not job.guid then finish(job, false); return end
+  job.teleporting = true
   if not send("npc go " .. job.guid, function(ok)
     if not valid(job) then return end
     if not ok then finish(job, false); return end
@@ -190,13 +232,13 @@ local function tick()
     end
   end
   if current and not valid(current) then current = nil end
-  if current or loading then return end
+  if current or loading or spellMeasurement then return end
   while #queue > 0 do
     local job = table.remove(queue, 1)
     if observed[job.id] == job.signature and state.mj_mobs[job.id] == job.mob
         and (not job.guid or not UI.IsMobNPCGuidUsed(job.id, job.guid)) then
       current = job
-      if has_homonym(job) then teleport(job)
+      if job.guid and has_homonym(job) and UnitName("target") ~= (job.mob.npc_name or job.name) then teleport(job)
       else acquire(job, GetTime() + 6) end
       return
     end

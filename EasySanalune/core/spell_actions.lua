@@ -53,6 +53,17 @@ function A.target_limit(value)
   return value.shape == "single" and 1 or value.count or A.MAX_TARGETS
 end
 
+function A.is_area(targeting)
+  local shape = targeting and targeting.shape
+  return shape == "circle" or shape == "cone" or shape == "line"
+end
+
+function A.area_defense(spell)
+  if not A.is_area(spell.targeting) then return nil end
+  if spell.damageType == "physical" then return "PHY_DEF" end
+  if spell.damageType == "magic" then return "MAG_DEF" end
+end
+
 -- Les coordonnées des unités sont exprimées en yards, les dimensions du sort en mètres.
 function A.target_distance(first, second)
   local yards = Core.Movement.marker_distance(first, second)
@@ -64,17 +75,24 @@ function A.different_target_space(first, second)
     and (first.map ~= second.map or first.phase and second.phase and first.phase ~= second.phase)
 end
 
+function A.area_from_distance(value, distance)
+  if not distance then return end
+  if value.shape == "circle" then return distance <= value.diameter / 2 end
+  if distance == 0 then return true end
+  if value.shape == "cone" and distance > value.length then return false end
+  if value.shape == "line" and distance > math.sqrt(value.length ^ 2 + (value.width / 2) ^ 2) then return false end
+end
+
 function A.in_area(value, origin, position, facing)
   if A.different_target_space(origin, position) then return false end
   local distance = A.target_distance(origin, position)
-  if not distance then return end
-  if value.shape == "circle" then return distance <= value.diameter / 2 end
-  if distance > value.length and value.shape == "cone" then return false end
+  local inside = A.area_from_distance(value, distance)
+  if inside ~= nil or not distance then return inside end
   if type(facing) ~= "number" or facing ~= facing or math.abs(facing) == math.huge then return end
   local x, y = (position.x - origin.x) * 0.9144, (position.y - origin.y) * 0.9144
   if origin.space == "unit" then x, y = y, x end
   local along = x * math.cos(facing) + y * math.sin(facing)
-  if value.shape == "cone" then return distance == 0 or along >= distance * math.cos(math.rad(value.angle / 2)) end
+  if value.shape == "cone" then return along >= distance * math.cos(math.rad(value.angle / 2)) end
   local across = y * math.cos(facing) - x * math.sin(facing)
   local z = (position.z - origin.z) * 0.9144
   return along >= 0 and along <= value.length and across * across + z * z <= (value.width / 2) ^ 2
@@ -209,6 +227,13 @@ function A.normalize(value)
     if amount ~= 0 then result.modifiers[#result.modifiers + 1] = { stat = modifier.stat, value = amount } end
   end
   return result
+end
+
+-- Pour une attaque, la défense de l’issue Réussite donne la DD de lancement.
+function A.fixed_attack_defense(spell)
+  if spell.damageType == "support" then return nil end
+  local success = spell.actions and spell.actions.success
+  return success and success.defense or nil
 end
 
 function A.has_target(value, ignoreRdb)

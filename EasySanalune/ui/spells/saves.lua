@@ -22,7 +22,8 @@ function UI.ShowSpellSavePrompt()
   if modal and modal:IsShown() and modal.currentId == current.id then if modal.RefreshAvailability then modal:RefreshAvailability() end; return end
   if not modal then
     modal = I.create_themed_draggable_modal("EasySanaluneSpellSavePrompt", 460, 330, 280, "spell_save_prompt", true)
-    W.Label(modal, L("spell_save_prompt_title"), 14, true):SetPoint("TOPLEFT", 14, -12)
+    modal.heading = W.Label(modal, "", 14, true)
+    modal.heading:SetPoint("TOPLEFT", 14, -12)
     W.CloseButton(modal)
     modal.info = W.Label(modal, "", 12, true)
     modal.info:SetPoint("TOPLEFT", 16, -42); modal.info:SetWidth(424); modal.info:SetHeight(54)
@@ -53,7 +54,7 @@ function UI.ShowSpellSavePrompt()
       self.roll:SetEnabled(UI.CanActorDefend(record.profileList, self.saveKind))
       self.pass:SetEnabled(UI.CanActorDefend(record.profileList, "DODGE"))
     else
-      self.roll:SetText(L("spell_resist")); self.pass:SetText(L("spell_allow"))
+      self.roll:SetText(L("spell_save_" .. self.saveKind)); self.pass:SetText(L("spell_allow"))
       self.roll:SetEnabled(not UI.CanActorDefend or UI.CanActorDefend(record.profileList, record.stat)); self.pass:Enable()
       self.pass:SetScript("OnClick", function() UI.AcceptPlayerSpellEffect(self.currentId) end)
     end
@@ -61,11 +62,13 @@ function UI.ShowSpellSavePrompt()
   end
   modal:RefreshAvailability()
   if current.result then return end
+  modal.heading:SetText(L(current.attackDefense and "spell_attack_defense_title" or "spell_save_prompt_title"))
   modal.info:SetText(I.escape_chat_message(L("spell_offer_from", current.sender, current.spellName)))
   modal.detail:SetText(detail(current))
   modal.content:SetHeight(math.max(44, modal.detail:GetStringHeight() + 14))
   modal.scroll.scrollBar:SetValue(0)
-  modal.hint:SetText(L(current.fixed and "spell_offer_fixed" or "spell_offer_opposed", L("spell_save_" .. current.stat), current.threshold))
+  local hint = current.fixed and "spell_offer_fixed" or current.attackDefense and "spell_offer_attack" or "spell_offer_opposed"
+  modal.hint:SetText(L(hint, L("spell_save_" .. current.stat), current.threshold))
   I.apply_modal_position(modal, "spell_save_prompt"); modal:Show()
 end
 
@@ -75,7 +78,8 @@ function UI.BuildSpellSaveRow(content, job, yOffset, delivery)
   W.Panel(row, true)
   row.info = W.Label(row, I.escape_chat_message(job.spellName .. " — " .. job.target.name), 11, true)
   row.info:SetPoint("TOPLEFT", 8, -6); row.info:SetPoint("RIGHT", row, "RIGHT", -8, 0); row.info:SetHeight(27)
-  local status = job.defense and L(job.fixed and "spell_save_pending" or "spell_opposed_pending",
+  local pendingText = job.fixed and "spell_save_pending" or job.preliminary and "spell_attack_pending" or "spell_opposed_pending"
+  local status = job.defense and L(pendingText,
     L("spell_save_" .. job.defense.stat), job.defense.threshold) or L("spell_delivery_pending")
   row.detail = W.Label(row, status, 11)
   row.detail:SetPoint("TOPLEFT", 8, -36); row.detail:SetPoint("RIGHT", row, "RIGHT", -8, 0)
@@ -87,7 +91,11 @@ function UI.BuildSpellSaveRow(content, job, yOffset, delivery)
     row.action:SetPoint("BOTTOMLEFT", 8, 6)
     return row, 94
   end
-  row.action = W.NewButton(row, L(job.target.kind == "mob" and "spell_resist" or "spell_save_resend"), 114, function()
+  local actionText = "spell_save_resend"
+  if job.target.kind == "mob" then
+    actionText = job.preliminary and job.defense.stat ~= "ANY" and ("spell_save_" .. job.defense.stat) or "spell_resist"
+  end
+  row.action = W.NewButton(row, L(actionText), 114, function()
     if job.target.kind == "mob" then UI.RollMobSpellSave(job.id) else job.ack = nil; UI.RequestSpellSave(job) end
   end, true)
   row.action:SetPoint("BOTTOMLEFT", 8, 6)
